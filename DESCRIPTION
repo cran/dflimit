@@ -1,0 +1,48 @@
+Package: dflimit
+Type: Package
+Title: Exact Limiting Distribution of the Dickey-Fuller t-Ratio
+Version: 0.4.0
+Authors@R: c(
+    person("Yong", "Bao", role = c("aut", "cph")),
+    person("Simon A.", "Broda", email = "simon.broda@hslu.ch", role = c("aut", "cre", "cph")),
+    person("Raymond", "Kan", role = c("aut", "cph")),
+    person("Steven G.", "Johnson", role = "ctb",
+           comment = "author of the Faddeeva package in src/Faddeeva.cc and src/Faddeeva.h"),
+    person("Massachusetts Institute of Technology", role = "cph",
+           comment = "copyright holder of the Faddeeva package"))
+Description: The distribution function, density, quantiles and moments of the
+    limits of the Dickey-Fuller t-ratios under local alternatives are computed
+    for the regression without deterministic terms, with an intercept, and with
+    an intercept and a trend, with a zero, a fixed or a stationary initial
+    observation, and for the t-ratio centred at a local null value. Also
+    covered are the trend case of Elliott, Rothenberg and Stock (1996)
+    <doi:10.2307/2171846>, with the data detrended by generalized least squares
+    (GLS); the ADFmax statistic of Leybourne (1995)
+    <doi:10.1111/j.1468-0084.1995.tb00040.x>, the larger of the t-ratios of the
+    forward and the reverse regression; and the probabilities of regions of the
+    limit experiment and its asymptotic power envelope.
+    The values come from the exact representations of Bao, Broda and Kan
+    (2026) <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7725619>,
+    "The Exact Limiting Distribution of the Dickey-Fuller t-Ratio and Some
+    Related Statistics", evaluated by a multithreaded engine written in 'C'.
+License: MIT + file LICENSE
+URL: https://github.com/s-broda/dflimit
+BugReports: https://github.com/s-broda/dflimit/issues
+Copyright: See the file inst/COPYRIGHTS.
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
+RoxygenNote: 7.3.3
+NeedsCompilation: yes
+Packaged: 2026-11-20 16:33:48 UTC; broda
+Author: Yong Bao [aut, cph],
+  Simon A. Broda [aut, cre, cph],
+  Raymond Kan [aut, cph],
+  Steven G. Johnson [ctb] (author of the Faddeeva package in
+    src/Faddeeva.cc and src/Faddeeva.h),
+  Massachusetts Institute of Technology [cph] (copyright holder of the
+    Faddeeva package)
+Maintainer: Simon A. Broda <simon.broda@hslu.ch>
+Repository: CRAN
+Date/Publication: 2026-12-13 15:50:02 UTC
