@@ -6,21 +6,54 @@
 \alias{adfmax_icdf}
 \title{Limiting distribution of the ADFmax test of Leybourne (1995)}
 \usage{
-adfmax_cdf(x, cas, c = 0, info = FALSE)
+adfmax_cdf(
+  x,
+  cas,
+  c = 0,
+  info = FALSE,
+  engine = c("auto", "classical", "general"),
+  start = NULL,
+  g0 = 0
+)
 
-adfmax_pdf(x, cas, c = 0, info = FALSE)
+adfmax_pdf(
+  x,
+  cas,
+  c = 0,
+  info = FALSE,
+  engine = c("auto", "classical", "general"),
+  start = NULL,
+  g0 = 0
+)
 
-adfmax_icdf(p, cas, c = 0, tol = 1e-10, x0 = -2)
+adfmax_icdf(
+  p,
+  cas,
+  c = 0,
+  tol = 1e-10,
+  x0 = -2,
+  engine = c("auto", "classical", "general"),
+  start = NULL,
+  g0 = 0
+)
 }
 \arguments{
-\item{x}{Numeric vector or array of points. `-Inf`, `Inf` and `NaN` give 0, 1 (density 0) and `NaN`.}
+\item{x}{Numeric vector or array of points. \code{-Inf}, \code{Inf} and \code{NaN} give 0, 1 (density 0) and \code{NaN}.}
 
-\item{cas}{The case, one of `"DU"`, `"DT"`, `"SU"`, `"ST"`.}
+\item{cas}{The case, one of \code{"DU"}, \code{"DT"}, \code{"SU"}, \code{"ST"}, or a design (\link{dfl_design}).}
 
 \item{c}{The local-to-unity parameter \eqn{c}, \eqn{\phi = 1 + c/n}{phi = 1 + c/n}.}
 
-\item{info}{If `TRUE`, return a list with the values `value`, the error estimates `err` and the statuses
-`status` (nonzero: the error estimate is not met) of the conditional integral.}
+\item{info}{If \code{TRUE}, return a list with the values \code{value}, the error estimates \code{err} and the statuses
+\code{status} (nonzero: the error estimate is not met) of the conditional integral (\code{NA} where the router computes).}
+
+\item{engine}{\code{"auto"} (the default), \code{"classical"} or \code{"general"} (see the section Engines).}
+
+\item{start}{With a design: \code{"zero"}, \code{"fixed"} (with \code{g0}) or \code{"stationary"}; \code{NULL} (the default) is \code{"fixed"}
+where \code{g0} is not 0 and \code{"zero"} otherwise.}
+
+\item{g0}{A fixed start \eqn{J(0) = g_0}{J(0) = g0} (with a case code, of cases DU and DT), which takes the general
+engine.}
 
 \item{p}{Numeric vector or array of probabilities in (0, 1).}
 
@@ -29,35 +62,46 @@ adfmax_icdf(p, cas, c = 0, tol = 1e-10, x0 = -2)
 \item{x0}{The starting point of the search.}
 }
 \value{
-A numeric vector with the attributes of `x` (or the list described under `info`). A warning is given if
-  the conditional integral reports, at some points, that its error estimate is not met.
+A numeric vector with the attributes of \code{x} (or the list described under \code{info}). A warning is given if
+the conditional integral reports, at some points, that its error estimate is not met.
 }
 \description{
-`adfmax_cdf()` and `adfmax_pdf()` give the limit of the distribution function and the density of the ADFmax
+\code{adfmax_cdf()} and \code{adfmax_pdf()} give the limit of the distribution function and the density of the ADFmax
 statistic of Leybourne (1995), the larger of the Dickey-Fuller t-ratios of the forward regression (\eqn{y_t} on
 \eqn{y_{t-1}}) and of the reverse regression (\eqn{y_t} on \eqn{y_{t+1}}), under
 \eqn{\phi = 1 + c/n}{phi = 1 + c/n}, no drift. In the limit both regressions have the denominator \eqn{V} and the
 numerators \eqn{U} and \eqn{-U - 1}, so that ADFmax converges to \eqn{(|R| - 1/2)/\sqrt{V}}{(|R| - 1/2)/sqrt(V)},
-\eqn{R = U + 1/2}, whose distribution is computed by the conditional integral (the ADFmax test of the paper).
-`adfmax_icdf()` gives its quantiles.
+\eqn{R = U + 1/2}, whose distribution is computed by the conditional integral (the ADFmax test of the companion paper).
+\code{adfmax_icdf()} gives its quantiles.
 }
 \details{
-The cases are `"DU"` and `"DT"` (a constant, or a constant and a trend, zero start) and `"SU"` and `"ST"` (the
-same with a stationary start, `c <= -1e-4`). The values are accurate to about 1e-11.
+The cases are \code{"DU"} and \code{"DT"} (a constant, or a constant and a trend, zero start) and \code{"SU"} and \code{"ST"} (the
+same with a stationary start, \code{c <= -1e-4}). The values are accurate to about 1e-11.
 
-`adfmax_icdf()` has no entry point of its own in the C engine: as `adfmax_icdf` of the MATLAB and Julia
-  programs, it finds each quantile by Newton's method on `adfmax_cdf()` with `adfmax_pdf()` as the derivative,
-  safeguarded by bisection on a bracket grown from `[x0 - 1, x0 + 1]`.
+In place of the case a design of the general engine (\link{dfl_design}) may be given, with \code{start = "stationary"} for a
+stationary start or a fixed start \code{g0}; \code{engine} chooses between the two engines as in \code{\link[=ltratio_cdf]{ltratio_cdf()}} (its section
+Engines): by default (\code{engine = "auto"}) the four cases with a zero or a stationary start, as codes or as designs, take
+the classical engine, except with a stationary start for \code{c <= -0.1}, where the general engine computes and the values
+below 1e-3 come from the classical engine (\code{engine = "classical"} gives the classical values throughout), a
+fixed start \code{g0 != 0} and every other design the general engine (the classical ADFmax has no fixed start, and
+\code{engine = "classical"} is then an error). ADFmax is computed with least-squares detrending and at the null value
+\eqn{\phi = 1}{phi = 1} only.
+
+\code{adfmax_icdf()} has no entry point of its own in the C engine: as \code{adfmax_icdf} of the MATLAB and Julia
+programs, it finds each quantile by Newton's method on \code{adfmax_cdf()} with \code{adfmax_pdf()} as the derivative,
+safeguarded by bisection on a bracket grown from \verb{[x0 - 1, x0 + 1]}; where the general engine computes (a design
+other than the four cases, or \code{engine = "general"}), by its own search from \code{x0} (\code{\link[=adfmax_quantile]{adfmax_quantile()}}).
 }
 \examples{
-adfmax_cdf(-2.43542, "DU")       # 0.05 (the quantiles of the ADFmax statistic in the paper)
+adfmax_cdf(-2.43542, "DU")       # 0.05 (the ADFmax quantiles of the companion paper)
 adfmax_pdf(c(-3, -2), "DT", -5)
-adfmax_icdf(0.05, "DT")          # -3.11891 (the quantiles of the ADFmax statistic in the paper)
+adfmax_cdf(-3, dfl_perron("A", 0.5))
+adfmax_icdf(0.05, "DT")          # -3.11891 (the ADFmax quantiles of the companion paper)
 }
 \references{
 Leybourne, S. J. (1995), "Testing for Unit Roots Using Forward and Reverse Dickey-Fuller
-  Regressions", Oxford Bulletin of Economics and Statistics 57, 559-571.
+Regressions", Oxford Bulletin of Economics and Statistics 57, 559-571.
 }
 \seealso{
-[ltratio_cdf()].
+\code{\link[=ltratio_cdf]{ltratio_cdf()}}.
 }

@@ -23,58 +23,84 @@
 #'     (`g0`, default 0);}
 #'   \item{`"SK"`, `"SU"`, `"ST"`}{the same regressions with a stationary start;}
 #'   \item{`"DG"`}{the GLS-detrended trend case of Elliott, Rothenberg and Stock (1996), detrended at
-#'     \eqn{\bar c = -13.5}{cbar = -13.5} (the DF-GLS tests): zero start, the line integral only, no moments.}
+#'     \eqn{\bar c = -13.5}{cbar = -13.5} (the DF-GLS tests): zero start.}
 #' }
 #'
-#' @section Methods and ranges:
-#' Three exact representations of the paper are implemented: the line integral representation (`method = "single"`,
-#' or `"line"`), the conditional integral representation (`"double"`, or `"conditional"`) and, for a fixed start
-#' `g0 != 0` in cases DU and DT only, the contour integral representation (`"contour"`): a double integral from the
-#' inversion formula on paths around the singularities of the moment generating function, with the integral over
-#' v in closed form and the paths in s and t deformed, an explicit integrand where the line integral needs a noncentral
-#' kernel that is itself an integral.
+#' @section Method:
+#' The distribution function and the density are computed by the form along parabolas of the inversion formula of the
+#' paper (Gil-Pelaez for \eqn{U - c_0 V - x\sqrt{V}}{U - c0 V - x sqrt(V)}): the characteristic function of
+#' \eqn{(U, V)} integrated along the parabolas \eqn{t_2 = \omega t_1^2 - c_0 t_1}{t2 = om t1^2 - c0 t1} of the plane is
+#' tabulated once for a law (the case or design with its start and detrending, `c`, `c0` and the volatility path), and
+#' every value is one integral of a fixed kernel; the quantiles by a bracket of doubling steps from -1.5 and Newton's
+#' method safeguarded by bisection, to `|dx| < tol`. There is one method for every case, design, `c` and `c0`: the
+#' arguments `method` and `engine` of versions up to 0.5.0 were removed and give an error (except with a normal
+#' component, `rho != 1`, which the old engines compute as before, with them). The laws built are kept in a cache of
+#' eight ([dfl_empty_caches()] empties it), and a vector of 16 points or more is spread over the engine's threads
+#' ([ltratio_threads()]).
 #'
-#' By default (`verified = FALSE`) every value is one evaluation by one method: no second evaluation, no refinement
-#' driven by an error estimate, no fallback to another representation and no recomputation. `"auto"` (the default)
-#' takes at each point the fastest representation that one evaluation gives to well below 1e-5: the contour integral
-#' with a fixed start in cases DU, DT (the conditional integral there for `c > 1` with `c0 < 0` and, in case DU, for
-#' `c > 1.5` with `c0 > 3`, where the contour integral fails), the line integral with a fixed start in case DK, at
-#' `c0 = 0`, with a zero start and `c0 > 0` (but the conditional integral at `x < 0` for `c >= 0` in cases DU, DT), in
-#' case DK with `c0 < 0` for `c > -5`, with a stationary start in cases
-#' SU, ST and in case SK for `c > -0.5`, and far from the unit root (`c < -100` with a zero start, `c < -50` with a
-#' stationary start), and the conditional integral otherwise. Where the parameters lie in a regime in which one evaluation is
-#' known to be brittle a warning names it (once per call). `verified = TRUE` gives the checked computation, at 1 to
-#' 4.5 times the cost of the default (about 1.8 with the contour integral; more in the tails below 1e-3, which it
-#' recomputes): the conditional integral with the agreement of two paths and the refinement of their rules,
-#' the contour integral as two evaluations on different paths refined until they agree, a warning where the error
-#' estimate of `"double"` or `"contour"` is not met, and with `"auto"` the rule before (the conditional integral with
-#' `c0 != 0` and a zero start except for `c0 > 0` at `x >= 0`), the flagged values given another representation's
-#' value and the values below 1e-3 recomputed by the conditional integral. A computed density below zero is returned
-#' as zero.
+#' `c` must be at most 12 (every `c` of a volatility path): beyond, the transform is no longer resolved in double
+#' precision, and the functions raise an error that says so. `c` must be at least -550; with a stationary start
+#' `c <= -1e-4`; with a fixed start (`g0 != 0`) at most 4: beyond, the tables of some designs fail (from `c = 4.5` with breaks,
+#' from `c = 6` with an intercept), and the old engines, to which such values would be handed, are documented to 3e-6
+#' only there and refuse some of the cases, so an error is raised. A fixed start with
+#' `g0 = 0` is the zero start.
 #'
-#' `c` must be at least -550 (the range in which the programs are checked); the rules are set for `c` from about
-#' -480 to 10. With a fixed start `g0 != 0` the functions are checked, and an error is raised outside, in case DK
-#' for `c <= 2`, `|g0| <= 2` (`|g0| <= 1` for `c > 0`), in case DU for `-100 <= c <= 2`, `|g0| <= 1.5` and
-#' `(c g0)^2/2 <= 4050`, in case DT for `-100 <= c <= 2`, `|g0| <= 3` and `(c g0)^2/2 <= 7200`.
+#' `verified = TRUE` computes every value a second time by the old checked engines (the classical engine's checked
+#' computation for the cases DK, DU, DT, SK, SU, ST, DG without `vol`, the general engine's checked inversion on paths
+#' otherwise); where the two differ by more than 1e-9 (the density relative to \eqn{\max(1, f)}{max(1, f)}) it warns,
+#' naming both values, and returns `NaN` there, since neither is then the checked value; where the old engines refuse
+#' the case (a fixed start outside the region in which they are checked, for instance), it raises an error. Where the
+#' formula leaves its table unresolved (a few fixed starts with a large \eqn{|c g_0|}{|c g0|}), or where with a fixed
+#' start the coefficients stored at a node of its grid do not reproduce the transform there (a check made when the law
+#' is set up), the value is taken from the old engines by a fixed rule (the classical engine for a classical case, the
+#' general engine's inversion on paths otherwise), with a warning that names the case and the reason.
 #'
-#' In case DK with `c0 > 0` the density is infinite at `x = -sqrt(2 c0)`, and `Inf` is returned there.
+#' With a numerator of rank one (case DK, a design without deterministic terms, GLS detrending) and `c0 > 0` the
+#' density is infinite at \eqn{x^* = -2\sqrt{\lambda c_0}}{x* = -2 sqrt(lam c0)}, \eqn{\lambda = 1/2}{lam = 1/2} (or
+#' \eqn{(1 + g_0^2)/2}{(1 + g0^2)/2} with a fixed start), and `Inf` is returned there.
 #'
-#' The computation runs on the engine's worker threads; see [ltratio_threads()].
+#' @section Designs:
+#' In place of the case code `cas` a design of deterministic terms may be given ([dfl_design]: polynomial trends of any
+#' order, breaks in level and slope at several dates, regressors given by a function or by the regressor matrix of a
+#' sample, the statistic that detrends first), with the start by `g0` (a fixed start) or `start = "stationary"`, and GLS
+#' detrending by `gls`. A design that is a classical case is that case and gives the same values: `dfl_trend(0)` is
+#' case DU, with `start = "stationary"` case SU, and `dfl_trend(1)` with `gls = -13.5` is case DG. [dist_cdf()],
+#' [dist_pdf()] and [dist_quantile()] are the same computation with the options of the general engine's interface.
 #'
 #' @param x Numeric vector or array of points. `-Inf`, `Inf` and `NaN` give 0, 1 (density 0) and `NaN`.
-#' @param cas The case, one of `"DK"`, `"DU"`, `"DT"`, `"SK"`, `"SU"`, `"ST"`, `"DG"` (see the section Cases).
-#' @param c The local-to-unity parameter \eqn{c}, \eqn{\phi = 1 + c/n}{phi = 1 + c/n}.
+#' @param cas The case, one of `"DK"`, `"DU"`, `"DT"`, `"SK"`, `"SU"`, `"ST"`, `"DG"` (see the section Cases), or a
+#'   design ([dfl_design]; see the section Designs).
+#' @param c The local-to-unity parameter \eqn{c}, \eqn{\phi = 1 + c/n}{phi = 1 + c/n}; at most 12, and at most 4
+#'   with a fixed start (`g0 != 0`).
 #' @param c0 The local null value \eqn{c_0}{c0}, \eqn{\phi_0 = 1 + c_0/n}{phi0 = 1 + c0/n}.
-#' @param g0 The fixed start, \eqn{y_0 = g_0 \sigma \sqrt{n}}{y_0 = g0 sigma sqrt(n)} (cases DK, DU, DT).
-#' @param method `"auto"`, `"single"` (or `"line"`), `"double"` (or `"conditional"`) or `"contour"` (a fixed start
-#'   in cases DU, DT only); see the section Methods and ranges.
-#' @param verified `FALSE` (the default): one evaluation by one method; `TRUE`: the checked computation (see the
-#'   section Methods and ranges).
-#' @return A numeric vector with the attributes (`dim`, `dimnames`, `names`) of `x`. A warning is given in a regime
-#'   in which one evaluation is known to be brittle, and, with `verified = TRUE` and `method = "double"` or
-#'   `"contour"`, if the integral reports at some points that its error estimate is not met.
-#' @references Bao, Y., Broda, S. A. and Kan, R., "The Exact Limiting Distribution of the Dickey-Fuller t-Ratio
-#'   and Some Related Statistics", working paper, 2026, \url{https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7725619}.
+#' @param g0 The fixed start, \eqn{y_0 = g_0 \sigma \sqrt{n}}{y_0 = g0 sigma sqrt(n)} (cases DK, DU, DT, or a design).
+#' @param verified `FALSE` (the default): the formula's values; `TRUE`: also a second evaluation by the old checked
+#'   engines, with a warning and `NaN` where the two differ (see the section Method).
+#' @param start With a design: the start, `"zero"`, `"fixed"` (with `g0`) or `"stationary"`; `NULL` (the default) is
+#'   `"fixed"` where `g0` is not 0 and `"zero"` otherwise. With a case code it must be `NULL` (the code names the
+#'   start).
+#' @param gls With a design: `NULL` (the default) for least squares detrending, or \eqn{\bar c < 0}{cbar < 0} for GLS
+#'   detrending at \eqn{1 + \bar c/n}{1 + cbar/n}. With a case code it must be `NULL`.
+#' @param vol `NULL` (the default) or a volatility path ([dfl_volpath()]): volatility and persistence regimes (`c` may
+#'   then be a vector of one value per regime, each at most 0), for the case or the design with its start and
+#'   detrending (cases SU, ST: the stationary start of the first regime, which needs `c < 0` on it; case DG: GLS
+#'   detrending at -13.5; a fixed start `g0 != 0` is refused with more than one regime). See [dfl_volpath()].
+#' @param rho A normal component (1, the default: none): the limit \eqn{\rho \tau + \sqrt{1 - \rho^2} Z}{rho tau +
+#'   sqrt(1 - rho^2) Z} of the covariate-augmented t-ratio ([cadf_c0()]) and of the predictive regression
+#'   ([predictive_c0()]), through the old general engine's functions, whose `method` `"auto"` (in `...`) takes the
+#'   formula along parabolas with the shift of the argument wherever it covers the law (`"shift"`, `"lines"` or
+#'   `"mixture"` by name). See [dfl_volpath()].
+#' @param ... With `rho != 1` only: `method` and `engine` of the old engines (see [dfl_volpath()]). Without a normal
+#'   component they were removed, and giving either is an error.
+#' @return A numeric vector with the attributes (`dim`, `dimnames`, `names`) of `x`. A warning is given where the
+#'   guard hands values to the old engines and, with `verified = TRUE`, where the second evaluation differs (`NaN` is
+#'   returned there).
+#' @references Bao, Y., Broda, S. A. and Kan, R., "Exact Limiting Distributions of Unit Root t-Ratios", working paper,
+#'   2026, \doi{10.2139/ssrn.7745921}.
+#'
+#'   Bao, Y., Broda, S. A. and Kan, R., "Low-Rank Representations of the Classical Dickey-Fuller Limits, with an
+#'   Extension to Predictive Regressions", working paper, 2026,
+#'   \doi{10.2139/ssrn.7725619}.
 #'
 #'   Elliott, G., Rothenberg, T. J. and Stock, J. H. (1996), "Efficient Tests for an Autoregressive Unit Root",
 #'   Econometrica 64, 813-836.
@@ -84,61 +110,101 @@
 #' ltratio_cdf(-2.86157, "SU", -5)            # the same with a stationary start
 #' ltratio_cdf(0, "DK", 2, c0 = 2)            # t-ratio centred at the true value
 #' ltratio_pdf(c(-3, -2, -1), "DT", -5)       # density
+#' ltratio_cdf(c(-4.5, -4), dfl_perron("C", 0.5))       # a break in level and slope at mid-sample
 #' @export
-ltratio_cdf <- function(x, cas, c = 0, c0 = 0, g0 = 0, method = "auto", verified = FALSE) {
-  dfl_dist(2L, x, cas, c, c0, g0, method, verified)
+ltratio_cdf <- function(x, cas, c = 0, c0 = 0, g0 = 0, verified = FALSE, start = NULL, gls = NULL, vol = NULL, rho = 1, ...) {
+  dfl_par_dist(2L, "ltratio_cdf", x, cas, c, c0, g0, verified, start, gls, vol, rho, ...)
 }
 
 #' @rdname ltratio_cdf
 #' @export
-ltratio_pdf <- function(x, cas, c = 0, c0 = 0, g0 = 0, method = "auto", verified = FALSE) {
-  dfl_dist(1L, x, cas, c, c0, g0, method, verified)
+ltratio_pdf <- function(x, cas, c = 0, c0 = 0, g0 = 0, verified = FALSE, start = NULL, gls = NULL, vol = NULL, rho = 1, ...) {
+  dfl_par_dist(1L, "ltratio_pdf", x, cas, c, c0, g0, verified, start, gls, vol, rho, ...)
 }
 
-dfl_dist <- function(kind, x, cas, c, c0, g0, method, verified) {
-  k <- dfl_case(cas)
-  me <- dfl_method(method)
-  ve <- dfl_flag(verified, "verified")
-  r <- .Call(C_dfl_r_dist, kind, dfl_real(x, "x"), k$model, dfl_num(c, "c"), dfl_num(c0, "c0"),
-             dfl_num(g0, "g0"), k$stat, me, ve)
-  if (ve == 1L && me >= 2L && r[[2]] > 0L) {
-    warning(sprintf("the %s integral did not meet its error estimate at %d of %d points",
-                    if (me == 2L) "conditional" else "contour", r[[2]], length(x)), call. = FALSE)
+# the arguments in ... of the t-ratio's functions: with rho != 1 the method and engine of the old engines (returned),
+# otherwise an error that says they were removed (.with_engine FALSE: method only; the dot keeps the user's engine = ...
+# in ... rather than matching this argument)
+dfl_removed <- function(fn, rho, ..., .with_engine = TRUE) {
+  a <- list(...)
+  nm <- names(a)
+  if (length(a) > 0L && (is.null(nm) || any(!nzchar(nm)))) stop(fn, ": unused argument (an unnamed argument in ...)", call. = FALSE)
+  ok <- c("method", if (.with_engine) "engine")
+  bad <- setdiff(nm, ok)
+  if (length(bad) > 0L) stop(sprintf("%s: unused argument %s", fn, bad[1L]), call. = FALSE)
+  if (dfl_num(rho, "rho") == 1) {
+    for (k in ok) {
+      if (k %in% nm) {
+        stop(sprintf("%s: the argument %s was removed: the t-ratio's distribution has one method, the formula along parabolas", fn, k),
+             call. = FALSE)
+      }
+    }
   }
-  if (nzchar(r[[3]])) warning(r[[3]], call. = FALSE)
-  dfl_shape(r[[1]], x)
+  list(method = if ("method" %in% nm) a$method else "auto",
+       engine = if ("engine" %in% nm) a$engine else c("auto", "classical", "general"))
+}
+
+dfl_par_dist <- function(kind, fn, x, cas, c, c0, g0, verified, start, gls, vol, rho, ...) {
+  a <- dfl_removed(fn, rho, ...)
+  if (rho != 1) {
+    # (a normal component: the old engines, with their method and engine)
+    return(dfl_dist_old(kind, x, cas, c, c0, g0, a$method, verified, dfl_engine(a$engine), start, gls, vol, rho))
+  }
+  tg <- dfl_target(cas, g0, start, gls)
+  e <- dfl_ext(vol, 1, c)
+  pl <- list(spec = dfl_spec(tg, is.null(tg$D)), engine = 0L)
+  args <- c(e$c, dfl_num(c0, "c0"), 0, dfl_flag(verified, "verified"), e$v)
+  dfl_shape(dfl_route_call(if (kind == 2L) "cdfx" else "pdfx", dfl_real(x, "x"), pl, args), x)
 }
 
 #' Quantiles of the limiting Dickey-Fuller t-ratio
 #'
-#' The p-quantiles of the limit of [ltratio_cdf()], by Newton's method with [ltratio_pdf()] as the derivative,
-#' safeguarded by bisection, started at the normal approximation from the first two moments ([ltratio_mom()]).
+#' The p-quantiles of the limit of [ltratio_cdf()], by the formula along parabolas: a bracket by doubling steps from
+#' -1.5, then Newton's method on [ltratio_cdf()] with [ltratio_pdf()] as the derivative, safeguarded by bisection, to
+#' `|dx| < tol`.
 #'
 #' @inheritParams ltratio_cdf
 #' @param p Numeric vector or array of probabilities in (0, 1).
-#' @param tol The tolerance on the quantile.
-#' @param info If `TRUE`, return a list with the quantiles `q`, the distribution function `F` at `q`, the number
-#'   of iterations `iter` and the convergence flags `conv`.
-#' @return The quantiles, with the attributes of `p` (or the list described under `info`). A warning is given if
-#'   Newton's method did not converge at some points.
+#' @param tol The tolerance on the quantile (1e-11).
+#' @param info If `TRUE`, return a list with the quantiles `q`, the distribution function `F` at `q`, and `iter` and
+#'   `conv` (`NA`: the search does not report them).
+#' @param verified `TRUE`: the distribution function at each quantile a second time by the old checked engines, with a
+#'   warning and `NaN` for the quantile where it differs from `p` by more than 1e-9 (see [ltratio_cdf()]).
+#' @return The quantiles, with the attributes of `p` (or the list described under `info`).
 #' @inheritSection ltratio_cdf Cases
-#' @seealso [ltratio_cdf()].
+#' @inheritSection ltratio_cdf Designs
+#' @seealso [ltratio_cdf()], [dist_quantile()].
 #' @examples
 #' ltratio_icdf(c(0.01, 0.05, 0.10), "DU")   # asymptotic critical values of tau_mu
+#' ltratio_icdf(0.05, dfl_trend(2))          # the quadratic trend
 #' @export
-ltratio_icdf <- function(p, cas, c = 0, c0 = 0, g0 = 0, method = "auto", tol = 1e-10, info = FALSE, verified = FALSE) {
-  k <- dfl_case(cas)
-  r <- .Call(C_dfl_r_icdf, dfl_real(p, "p"), k$model, dfl_num(c, "c"), dfl_num(c0, "c0"), dfl_num(g0, "g0"),
-             k$stat, dfl_method(method), dfl_num(tol, "tol"), dfl_flag(verified, "verified"))
-  if (nzchar(r[[5]])) warning(r[[5]], call. = FALSE)
-  r <- r[1:4]
-  names(r) <- c("q", "F", "iter", "conv")
-  if (!all(r$conv)) {
-    warning(sprintf("Newton's method did not converge at %d of %d points", sum(!r$conv), length(r$conv)),
-            call. = FALSE)
+ltratio_icdf <- function(p, cas, c = 0, c0 = 0, g0 = 0, tol = 1e-11, info = FALSE, verified = FALSE, start = NULL,
+                         gls = NULL, vol = NULL, rho = 1, ...) {
+  a <- dfl_removed("ltratio_icdf", rho, ...)
+  if (rho != 1) {
+    return(ltratio_icdf_old(p, cas, c, c0, g0, method = a$method, tol = if (missing(tol)) 1e-10 else tol, info = info, verified = verified,
+                            engine = a$engine, start = start, gls = gls, vol = vol, rho = rho))
   }
-  r <- lapply(r, dfl_shape, x = p)
-  if (isTRUE(info)) r else r$q
+  tg <- dfl_target(cas, g0, start, gls)
+  e <- dfl_ext(vol, 1, c)
+  pv <- dfl_real(p, "p")
+  if (!all(!is.na(pv) & pv > 0 & pv < 1)) stop("ltratio_icdf: p must lie in (0, 1)", call. = FALSE)
+  c0 <- dfl_num(c0, "c0")
+  tol <- dfl_num(tol, "tol")
+  if (isTRUE(dfl_flag(verified, "verified") == 1L)) {
+    # (with verified = TRUE the general engine's interface of the same law, dist_quantile, which checks F(q) = p by the
+    # old engines: the classical engine for a classical case)
+    gt <- dfl_general_target(tg)
+    q <- dfl_det_call("quantile", gt$D, pv, c(e$c, NaN, tol), dfl_opts(c0, gt$start, gt$g0, gt$gls, TRUE, "auto", "auto", ext = e$v))[[1]]
+  } else {
+    pl <- list(spec = dfl_spec(tg, is.null(tg$D)), engine = 0L)
+    q <- dfl_route_call("icdfx", pv, pl, c(e$c, c0, tol, 0, e$v))
+  }
+  if (!isTRUE(info)) return(dfl_shape(q, p))
+  pl <- list(spec = dfl_spec(tg, is.null(tg$D)), engine = 0L)
+  F <- dfl_route_call("cdfx", q, pl, c(e$c, c0, 0, 0, e$v))
+  na <- rep(NA_integer_, length(q))
+  lapply(list(q = q, F = F, iter = na, conv = as.logical(na)), dfl_shape, x = p)
 }
 
 #' Moments of the limiting Dickey-Fuller t-ratio
@@ -146,25 +212,59 @@ ltratio_icdf <- function(p, cas, c = 0, c0 = 0, g0 = 0, method = "auto", tol = 1
 #' The moments \eqn{E[\tau^j]}{E[tau^j]}, \eqn{j = 1, \dots, p}{j = 1..p}, of the limit
 #' \eqn{\tau = (U - c_0 V)/\sqrt{V}}{tau = (U - c0 V)/sqrt(V)} of [ltratio_cdf()], as one-dimensional integrals of
 #' the joint moment generating function of \eqn{(U, V)} (the moments of the limit in the Supplementary Material of the
-#' paper).
-#' Not available for case DG.
+#' paper): \eqn{E\tau^j = \Gamma(j/2)^{-1} \int_0^\infty s^{j/2-1} m_j(s)\,ds}{E tau^j = Gamma(j/2)^(-1) int_0^Inf
+#' s^(j/2-1) m_j(s) ds}, \eqn{m_j(s)}{m_j(s)} the j-th derivative of the moment generating function along its affine path.
+#' Not available for case DG in the classical engine (a design of case DG takes the general engine).
 #'
-#' @inheritParams ltratio_cdf
+#' By default (`method = "auto"` with `engine = "auto"`, the cases DK, DU, DT with a zero or fixed start and SK, SU, ST,
+#' up to `c = 20` and 31 moments) the derivative comes from one Taylor-mode jet of order j at each node of an adaptive
+#' quadrature in \eqn{\log s}{log s}, the method of Yong Bao and Raymond Kan, "Exact Finite-Sample Distribution and
+#' Moments of the Least Squares Estimator in First-Order Autoregressions: O(1) Algorithms", with the closed-form
+#' transform of the six cases; `tol` is the relative tolerance of its quadrature, and a warning names the moments whose
+#' error estimate exceeds `tol` times their size (`verified = TRUE` recomputes them by the engines). `method = "jets"`
+#' forces it (also above `c = 20`); `method = "engine"` is the computation of before (the derivatives as Cauchy
+#' integrals on a circle, by the classical engine or the general engine), which reproduces those values; `engine =
+#' "classical"` or `"general"` takes that computation too.
+#'
+#' @inheritParams ltratio_cdf_old
 #' @param p The number of moments, a positive integer.
-#' @param info If `TRUE`, return a list with the moments `m` and the error estimates `err` of the integrals.
+#' @param info If `TRUE`, return a list with the moments `m` and the error estimates `err` of the integrals (`NA`
+#'   where the router computes by the engines).
+#' @param method `"auto"` (the default), `"jets"` (the moments from jets of Bao and Kan) or `"engine"` (the engines'
+#'   circles).
+#' @param tol The relative tolerance of the quadrature of the moments from jets (1e-10).
 #' @return A numeric vector of length `p` (or the list described under `info`).
 #' @inheritSection ltratio_cdf Cases
-#' @seealso [ltratio_cdf()].
+#' @inheritSection ltratio_cdf_old Engines
+#' @seealso [ltratio_cdf()], [dist_moments()].
 #' @examples
 #' ltratio_mom(4, "DT")      # the first four moments of tau_tau
 #' ltratio_mom(2, "DU")[2]   # 3.0559953450 (Nabeya, 1999)
+#' ltratio_mom(2, dfl_perron("A", 0.5))
 #' @export
-ltratio_mom <- function(p, cas, c = 0, c0 = 0, g0 = 0, info = FALSE) {
+ltratio_mom <- function(p, cas, c = 0, c0 = 0, g0 = 0, info = FALSE, engine = c("auto", "classical", "general"),
+                        start = NULL, gls = NULL, method = "auto", tol = 1e-10, verified = FALSE) {
   if (!is.numeric(p) || length(p) != 1L || is.na(p) || p != round(p) || p < 1) {
     stop("p must be a positive integer", call. = FALSE)
   }
-  k <- dfl_case(cas)
-  r <- .Call(C_dfl_r_moments, as.integer(p), k$model, dfl_num(c, "c"), dfl_num(c0, "c0"), dfl_num(g0, "g0"), k$stat)
+  engine <- dfl_engine(engine)
+  tg <- dfl_target(cas, g0, start, gls)
+  c <- dfl_num(c, "c")
+  c0 <- dfl_num(c0, "c0")
+  im <- dfl_imethod(method, "ltratio_mom")
+  ve <- dfl_flag(verified, "verified")
+  pl <- dfl_plan(tg, engine, c, c0)
+  # (the moments from jets with engine = "classical": the router, which takes them for method = "jets")
+  if (pl$path == "legacy" && im == 5L) pl <- list(path = "router", spec = dfl_spec(tg, TRUE), engine = dfl_engine_code(engine))
+  # (a design of case DG, which has no moments in the classical engine: the general engine)
+  if (pl$path == "router" && identical(tg$case, "DG") && !is.null(tg$D)) pl <- list(path = "router", spec = dfl_spec(tg, FALSE), engine = 2L)
+  if (pl$path == "router") {
+    if (im == 5L) pl$engine <- dfl_engine_code(engine)
+    r <- dfl_route_call2("mom", 0, pl, c(c, c0, p, im, dfl_tol(tol), ve))
+    return(if (isTRUE(info)) list(m = r$v, err = ifelse(is.nan(r$e), NA_real_, r$e)) else r$v)
+  }
+  k <- dfl_case(pl$case)
+  r <- .Call(C_dfl_r_moments, as.integer(p), k$model, c, c0, as.double(pl$g0), k$stat)
   names(r) <- c("m", "err")
   if (isTRUE(info)) r else r$m
 }

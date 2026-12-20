@@ -1,9 +1,19 @@
 bibentry(
   bibtype = "Unpublished",
-  header  = "To cite dflimit in publications, please cite the paper:",
-  title   = "The Exact Limiting Distribution of the {Dickey}--{Fuller} t-Ratio and Some Related Statistics",
+  header  = "To cite dflimit in publications, please cite the lead paper:",
+  title   = "Exact Limiting Distributions of Unit Root t-Ratios",
   author  = c(person("Yong", "Bao"), person("Simon A.", "Broda"), person("Raymond", "Kan")),
   year    = "2026",
   note    = "Working paper",
-  url     = "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7725619"
+  doi     = "10.2139/ssrn.7745921"
+)
+
+bibentry(
+  bibtype = "Unpublished",
+  header  = "and, where you use the representations of the classical cases, its companion paper:",
+  title   = "Low-Rank Representations of the Classical {Dickey}--{Fuller} Limits, with an Extension to Predictive Regressions",
+  author  = c(person("Yong", "Bao"), person("Simon A.", "Broda"), person("Raymond", "Kan")),
+  year    = "2026",
+  note    = "Working paper",
+  doi     = "10.2139/ssrn.7725619"
 )

@@ -107,16 +107,38 @@ extern const double K0C[], K0F[];                   /* the Taylor cells of e^z K
    with Re sqrt(d^2 - 2 i W) - d = sqrt(WMAX), d = -(c + 20), and the step of the trapezoidal rule in u is multiplied by
    20/|c| (the phase of the kernel, about w/(2|c|), outruns its decay); unchanged on [-20, inf) (as wmaxc, hufac in DFExact.jl) */
 static inline double dfl_wmaxc(double c) { if (c >= -20) return DFL_WMAX; double d = -(c + 20), a = d + sqrt(DFL_WMAX), w = a * sqrt(a * a - d * d); return w > DFL_WMAX ? w : DFL_WMAX; }
+/* the model code of a provider of the general engine (dfl_det_line.c): the line integral below takes P(t), the roots, the
+ * kernel (the rank of the numerator), the line and its end from the provider set on the calling thread, for the designs of
+ * the general engine whose numerator has rank one or two (the line integral with the explicit kernel of dfl_det_dist) */
+#define DFL_MODEL_PROV 100
+void dfl_prov_tparts(int nt, const cdouble *t, cdouble *P, cdouble *s1, cdouble *s2, cdouble *M0);
+int dfl_prov_kern(void);
+double dfl_prov_wend(void);
+double dfl_prov_tau(void);
+/* the kernel of the inner integrals (1: one positive root, the chi-square kernel; 2: one root of each sign, K_0) and the end
+ * of the line of a model */
+static inline int dfl_kern(int model, bool stat) { return model == DFL_MODEL_PROV ? dfl_prov_kern() : ((model == 1 || model == 4) && !stat) ? 1 : 2; }
+static inline double dfl_wmaxc_m(int model, double c) { return model == DFL_MODEL_PROV ? dfl_prov_wend() : dfl_wmaxc(c); }
 static inline double dfl_hufac(double c) { return c >= -20 ? 1.0 : 20 / (-c); }
+/* b, or L where b falls short of L by at most 1e-9 L: the end of a panel in the geometric partitions of the line integral
+   (geopanels of the fixed layouts, rayint, edgehead, the two pieces of the smooth parts of inner_cdf and inner_density), so
+   that no panel a few ulps long is left at L, whose nodes round to L itself (at the support edge X = 0 of the kernel, where
+   X^{-1/2} is infinite, NaN: case DK at c = 0, x = -7.8124999999999991; nosliver of DFExact.jl) */
+static inline double dfl_nosliver(double b, double L) { return (b < L && L - b <= 1e-9 * L) ? L : b; }
 /* the number of Filon panels on [a, b], a panel of the geometric partition of an edge part with the frequency y: panels of at
    most 25/y up to w = DFL_FILONW/y; for c < -20 at most half the period 4 pi |c| of the factor e^{i w E V}, E V ~ 1/(2|c|), of the
    edge integrand, which panels of 25/y ~ 50|c| span several times (unchanged on [-20, inf); filonpanels in DFExact.jl) */
 extern double DFL_FILONW;
 static inline int dfl_filonm(double a, double b, double y, double c) { int m = b <= DFL_FILONW / y ? (int) ceil((b - a) * y / 25) : 1; if (c < -20) { int m2 = (int) ceil((b - a) / (2 * M_PI * (-c))); if (m2 > m) m = m2; } return m; }
 /* method 0 (automatic) uses the double integral at all (for the points of the rule or for the tails) except with a stationary
-   start for c < -50, where the double integral flags most points and costs 10-100 times more, and with c0 != 0 and a zero
-   start for c < -100, where the density of case DK is off by up to 1e-9 at some points without a flag (autodouble in DFExact.jl) */
-static inline bool dfl_autodouble(double c, double c0, double g0, bool stat) { return !(stat && c < -50) && !(c0 != 0 && g0 == 0 && c < -100); }
+   start for c < -50, where the double integral flags most points and costs 10-100 times more, with c0 != 0 and a zero
+   start for c < -100, where the density of case DK is off by up to 1e-9 at some points without a flag, and with c0 > 0 and
+   a zero start for c < DFL_DOUBLE_C0POS_CMAX = -20, where the checked conditional integral was off by up to 1e-5 in cases
+   DU, DT and verified = 1 returned such a value at c = -100, c0 = 3 (2.1e-8 in case DU, 4.2e-8 in case DT; November 26,
+   2026); there the single integral serves alone, with verified = 1 too (autodouble, DOUBLE_C0POS_CMAX in DFExact.jl) */
+#define DFL_DOUBLE_C0POS_CMAX (-20.0)
+static inline bool dfl_autodouble(double c, double c0, double g0, bool stat) { return !(stat && c < -50) && !(c0 != 0 && g0 == 0 && c < -100) &&
+    !(c0 > 0 && g0 == 0 && !stat && c < DFL_DOUBLE_C0POS_CMAX); }
 /* the range of c: below DFL_CMIN the user-level functions (dfl_single, dfl_dist, dfl_icdf, dfl_moments) return an error with
    DFL_CMIN_MSG (the same check and message as ltratio_args in DFExact.jl and LTRATIO_ARGS) */
 #define DFL_CMIN (-550.0)
@@ -139,6 +161,28 @@ static inline bool dfl_fixed_ok(int model, double c, double g0) { double l = (c 
 #define DFL_K0HF 0.125
 #define DFL_K0R 25.0
 
+/* ---- the fixed node layouts of the line integral's inner integrals (dfl_batch.c; the batched evaluation of DFExact.jl) ----
+ * For c <= 0, c0 = 0 and |q| above about 0.034 (dfl_usebatch) the inner integrals of the chi-square kernel (at tau = 1) and
+ * of the K_0 kernel (the density at any tau, the distribution function at tau = 1) are sums over nodes that do not depend on
+ * t, C_k exp(A_k t + B_k s(t)) (times K_0(b X_k)), on geometric panels; cached per (kernel, kind, q, tau, the caps). */
+typedef struct dfl_batch dfl_batch;
+const dfl_batch *dfl_batch_get(int kern, int kind, double q, double tau, double e1, double r1);
+void dfl_batch_release(const dfl_batch *B);
+void dfl_batch_empty_cache(void);
+void dfl_batch_values(const dfl_batch *B, int part, int n, const cdouble *t, const cdouble *s1, const cdouble *s2, const cdouble *M0, cdouble *out);
+int dfl_usebatch(int batched, double c, double q, double tau);
+/* the range of x that the fixed layouts serve (BATCH_QMIN, BATCH_QMAX of DFExact.jl): far in the tails they lose accuracy
+   (case DK at c = 0: F = 1 + 1.3e-6 at x = 31.25, 1 + 2.1e-3 at 125, -2.5e-3 at -500; case DU at c = -10: 4.9e-7 at -250),
+   where the adaptive rules hold */
+#define DFL_BATCH_QMIN (-50.0)
+#define DFL_BATCH_QMAX 15.0
+extern int DFL_BATCHK0;
+/* the caps (e1, r1) of the first pieces of the K_0 kernel's edge segment and ray X < 0 (k0first of DFExact.jl): for c < -20,
+ * and for a provider wherever |s_1(tau)| exceeds DFL_K0FIRST_S1, 1/b and 1e-2/|s_1| (b = (s_2 - s_1)/2, s_1 at tau);
+ * Inf otherwise */
+#define DFL_K0FIRST_S1 450.0
+void dfl_k0first(int model, double c, bool stat, double tau, double *e1, double *r1);
+
 /* ---- special functions (dfl_special.c) ---- */
 cdouble dfl_erf(cdouble z);                         /* erf for complex z (Faddeeva) */
 cdouble dfl_faddw(cdouble z);                       /* the Faddeeva function w(z) = e^{-z^2} erfc(-i z) */
@@ -146,7 +190,30 @@ cdouble dfl_k0x(cdouble z);                         /* e^z K_0(z), Re z >= 0 (se
 cdouble dfl_k0scaled(cdouble z);                    /* e^z K_0(z) for any z (asymptotic form far out, Re z < 0 by the reflection... see the source) */
 void dfl_gl_rule(int n, double *x, double *w);      /* Gauss-Legendre nodes and weights on [0, 1] */
 double dfl_wtime(void);                             /* wall-clock seconds (dfl_threads.c), for timings */
-const double *dfl_rule(int n, const double **w);    /* the same, cached */
+const double *dfl_rule(int n, const double **w);    /* the same, cached; NULL for n < 1 or n > DFL_RULEMAX */
+
+/* ---- the bounds of the line integral's quadrature (dfl_special.c; RULEMAX, NODEMAX and PathTooLarge of DFExact.jl) ----
+ * A Gauss-Legendre rule has at most DFL_RULEMAX nodes (the largest that dfl_rule caches), and one path of the inner integrals
+ * of the general kernel at most DFL_NODEMAX nodes (pieces_nodes, phase_nodes in dfl_gen.c).  Two regions need more: c0 < 0
+ * near zero with x > 0, where a root of X(v) = c0 v^2 + x v + 1/2 lies far out (b ~ x/|c0|) and the paths follow the phase
+ * of e^{-t v^2} up to it (DFL_BOUND_PATH; 6e11 nodes at c0 = -1e-4, x = 1), and large x above the unit root, where the
+ * segment to the saddle of the central kernel's Gaussian factor needs a rule whose node count grows like x^2
+ * (DFL_BOUND_RULE; from x ~ 660 to 780 at c = 7).  A path beyond the bounds is refused before it is evaluated: the
+ * function that builds it records the bound on its thread (dfl_bound_set) and returns nothing for it, the outer integrals
+ * collect the record from their workers (dfl_bound_note) and return it, and dfl_dist takes the conditional integral at
+ * such a point with the automatic method or returns an error that names the arguments otherwise. */
+#define DFL_RULEMAX 4096
+#define DFL_NODEMAX 2000000
+#define DFL_BOUND_RULE 1
+#define DFL_BOUND_PATH 2
+typedef struct { int bound; double need; const char *what; } dfl_bound_t;   /* bound 0: none; need: the nodes it needs, at least */
+void dfl_bound_clear(void);                         /* on the calling thread */
+void dfl_bound_set(int bound, double need, const char *what);   /* records a bound met on the calling thread (the first one is kept) */
+bool dfl_bound_hit(void);                           /* a bound was met on the calling thread since dfl_bound_clear */
+/* the bound met on the calling thread since dfl_bound_clear into the shared record *f (the first one is kept, under a lock):
+ * 1, or 0 if none; the bodies of the parallel loops of the outer integrals call it after their inner integrals */
+int dfl_bound_note(dfl_bound_t *f);
+static inline int dfl_bound_failed(const dfl_bound_t *f) { return *(const volatile int *) &f->bound; }
 void dfl_sphbessel(double *j, int N, double x);     /* j_n(x), n = 0..N-1 */
 
 /* ---- the moment generating function (dfl_mgf.c) ---- */
@@ -186,7 +253,9 @@ typedef struct {
     bool gen;            /* the general kernel also at c0 = 0, for checking */
 } dfl_single_opts;
 void dfl_single_defaults(dfl_single_opts *o);
-/* kind 1: density, 2: distribution function; stat: stationary start; returns 0, or an error code with a message */
+/* kind 1: density, 2: distribution function; stat: stationary start; returns 0, or an error code with a message: 1, or
+ * 10 + DFL_BOUND_RULE or 10 + DFL_BOUND_PATH at a point where the line integral would exceed the bounds of the engine
+ * (DFL_RULEMAX, DFL_NODEMAX; the message of dfl_bound_msg) */
 int dfl_single(int kind, int n, const double *x, int model, double c, double c0, double g0, bool stat, const dfl_single_opts *o, double *out, char *err, size_t errlen);
 /* the contour integral representation (dfl_gen.c; tr_contour of DFExact.jl), a fixed start g0 != 0 in cases DU, DT (models
  * 2, 3) only: the inversion formula on paths around the singularities of the moment generating function, with the
@@ -205,8 +274,26 @@ int dfl_single(int kind, int n, const double *x, int model, double c, double c0,
 #define DFL_CONTOUR_MSG "method 3 (the contour integral) applies to a fixed start g0 != 0 in cases DU, DT"
 int dfl_contour(int kind, int n, const double *x, int model, double c, double c0, double g0, int verified, double *out, double *err, int *status, int *nodes, char *errmsg, size_t errlen);
 int dfl_contour_lev(int kind, int n, const double *x, int model, double c, double c0, double g0, int verified, double *out, double *err, int *status, int *nodes, int *level, char *errmsg, size_t errlen);
+/* The rule of one evaluation (verified 0) of the contour integral (ctr_rule of DFExact.jl, November 2026): n nodes per
+ * panel and per ray of evaluation A and the factor hfac of its outer step: c > 1: (32, 1); |c g0| > 20: (64, 1), the
+ * rule of before; otherwise (32, 1.5) for c >= -2.5 and for c >= -10 with c0 <= 0, (64, 1.5) elsewhere.  dfl_contour and
+ * dfl_contour_lev take it; dfl_contour_rule with rule DFL_CTR_PRESENT takes the rule of before (64, 1), and n1 > 0, hfac (a
+ * positive number; NaN: by the rule) override the rule (verified = 1 is unchanged and ignores them). */
+#define DFL_CTR_AUTO 0
+#define DFL_CTR_PRESENT 1
+void dfl_ctr_rule(double c, double c0, double g0, int *n, double *hfac);
+int dfl_contour_rule(int kind, int n, const double *x, int model, double c, double c0, double g0, int verified, int rule, int n1, double hfac,
+                     double *out, double *err, int *status, int *nodes, int *level, char *errmsg, size_t errlen);
 double dfl_single_value_c0(int kind, double x, int model, double c, bool stat, const dfl_single_opts *o);      /* one value at c0 = 0, zero or stationary start */
 double dfl_single_value_gen(int kind, double x, int model, double c, double c0, double g0, bool stat, const dfl_single_opts *o);   /* the general kernel (c0 != 0 or a fixed start g0 != 0) */
+/* the same with the bounds of the engine: 0 and the value in *out, or the bound that a path of the line integral would exceed
+ * (DFL_BOUND_RULE, DFL_BOUND_PATH; recorded in *bd) and NaN in *out, the point refused before its inner integrals are
+ * evaluated (dfl_single_value_c0 and dfl_single_value_gen return NaN there) */
+int dfl_single_value_c0_b(int kind, double x, int model, double c, bool stat, const dfl_single_opts *o, double *out, dfl_bound_t *bd);
+int dfl_single_value_gen_b(int kind, double x, int model, double c, double c0, double g0, bool stat, const dfl_single_opts *o, double *out, dfl_bound_t *bd);
+/* the error message of a point that the line integral refuses (the bound bd), naming the arguments (dfl_api.c; path_error
+ * of DFExact.jl) */
+void dfl_bound_msg(char *err, size_t errlen, int kind, int model, double c, double c0, double g0, bool stat, double x, const dfl_bound_t *bd);
 extern int DFL_NLNC;                                /* nodes of the l-rule of the noncentral kernel of a fixed start (40) */
 
 /* ---- moments (dfl_moments.c) ---- */
@@ -219,6 +306,13 @@ int dfl_moments(int model, double c, double c0, double g0, bool stat, int pmax, 
  * one-evaluation default of method 0 */
 typedef struct { int M, Nv, Nl, maxlev; double plen, otol, stepw, errtol, blo, bhi, bmin, mumin, tdec; int verified; } dfl_double_opts;
 void dfl_double_defaults(dfl_double_opts *o);
+/* Nv, Nl: the nodes of the path of each inner inversion and of the integral over l (the noncentral probability); 0 (the
+ * default): in dfl_double by the rule of one evaluation (dfl_cond_rule) with verified = 0 and 96 with verified = 1, in
+ * dfl_adfmax and dfl_region 96.  The rule of one evaluation of the conditional integral of the t-ratio (cond_rule of
+ * DFExact.jl, November 2026; before, 96 everywhere): 48 nodes with a stationary start for c <= -2 and with a zero start in
+ * cases DU, DT for c >= -5 and in case DK for c <= -13.5, 64 with a stationary start for c > -2, 96 elsewhere, with a fixed
+ * start and above c = 2 (measured against 192 nodes and the outer tolerance 1e-14 on a dense grid of x) */
+int dfl_cond_rule(int model, double c, double c0, double g0, bool stat);
 typedef struct { double err; int status, nbad, nunres, nrefine; } dfl_double_info;
 /* the noncentral probability P[kap_1 Z_1^2 + kap_2 Z_2^2 <= a] (nc: with the squared means m1s, m2s) or its derivative in a
  * (pdfm), by the Nl-point l-rule; and the partial fractions of Q(s,t): Q(0,t) and the squared means mu_1, mu_2 times gg^2
@@ -245,12 +339,46 @@ void dfl_gp_defaults(dfl_gp_opts *o);
  * P(X < b) = 1/2 - (1/pi) int_0^inf Im[phi(u) e^{-iub}]/u du (tr_gilpelaez and ltratio_lincdf of DFExact.jl).  Non-finite
  * b: 0 at -Inf, 1 at Inf, NaN at NaN.  NULL options take the defaults. */
 int dfl_lincdf(int n, const double *b, double a, int model, double c, double cbar, const dfl_gp_opts *o, double *out, char *err, size_t errlen);
+/* Where that inversion is not trusted (the transform above 5e-9 at the end of its grid, or c > 0: |a| below about 0.3 to
+ * 3, depending on c, which includes a = 0, the law of U alone, and c > 0, where U - aV is wide) the linear form comes from
+ * a conditional integral: in case DK that of the region {U <= aV + b} (dfl_region), in case DG the conditional integral
+ * given U + 1/2, whose law is a gamma(1/2) law under every tilt in V (to about 1e-10, the values in [0, 1]; case DG for
+ * c up to about 3.5 at cbar = -13.5, an error beyond); and P(V <= b) from a longer or finer grid where its transform
+ * has not decayed or c > 2 (dfl_vgrid; c up to about 7).  c must be at least DFL_CMIN.  (gp_trusted, lincond, vgrid of
+ * DFExact.jl.)  dfl_vgrid: the grid of P(V <= b) at c given |phi| at the end of the default grid: 0 (the default
+ * serves), 1 (N, umax set) or -1 (more than its bound: an error with a message) */
+int dfl_vgrid(double c, double tail, int *N, double *umax, char *err, size_t errlen);
 /* the asymptotic power envelope of Elliott, Rothenberg and Stock (1996) at the points c[0..n-1], level alpha (0.05 in the other
  * implementations), zero start, no drift: model 1 (case DK, also the constant case DU) or 4 (case DG, the data GLS-detrended
  * at c): the power at c of the point-optimal test against c, which rejects for small U - aV, a = c/2 in case DK and
  * a = c^2/(2 (c - 1)) in case DG, at its critical value at c = 0 (bisection on [-50, 50] to 1e-9); alpha for c >= 0, NaN at
  * NaN (power_envelope of DFExact.jl) */
 int dfl_power_envelope(int n, const double *c, int model, double alpha, const dfl_gp_opts *o, double *out, char *err, size_t errlen);
+
+/* ---- the devices of Bao and Kan (dfl_kan.c, dfl_det_kan.c; the module DFKan of DFLimit.jl) ----
+ * Yong Bao and Raymond Kan, "Exact Finite-Sample Distribution and Moments of the Least Squares Estimator in First-Order
+ * Autoregressions: O(1) Algorithms": the joint characteristic function of the limit pair (U, V) of the six classical cases
+ * in closed forms free of cancellation on both sides of the unit root, with the branch of the square root fixed at each
+ * point, in Taylor-mode arithmetic (jets); a statistic that rejects on a half-plane by one inversion along a ray, adaptive
+ * quadrature over decades with the tail completed by repeated integration by parts from a jet of order eight; the moments
+ * of the t-ratio from one jet per node; and for the general engine the branch of the square root of its determinant from
+ * the pivots of the precision matrix.  The router's functions take them by default where they are checked (below). */
+#define DFL_KAN_TOL 1e-12      /* the default absolute tolerance of each value of the single inversion (TOL of DFKan) */
+#define DFL_INV_CMAX 20.0      /* the largest c at which the single inversion (and the moments from jets) is the default (INV_CMAX) */
+#define DFL_PT_INV_CMAX 4.0    /* the same for the point-optimal statistic of the general engine (PT_INV_CMAX) */
+#define DFL_GP_INV_CMAX 5.0    /* and for its coefficient statistic by Gil-Pelaez (GP_INV_CMAX) */
+
+/* The first p moments of the t-ratio of a classical case (model 1, 2, 3; c0, the fixed start g0, stat) from jets, for the
+ * start of the quantile searches (dfl_icdf, dfl_engine_icdf; mom_start of merged.jl, after Bao and Kan): 1 with m[0..p-1],
+ * or 0 outside their region (c > DFL_INV_CMAX, case DG), where they fail or where an error estimate exceeds 1e-6 relative;
+ * the searches then start from the engines' moments.  DFL_MOM_START = 0 (1 by default) restores the start from the
+ * engines' moments, as before November 2026 (for checking) */
+int dfl_mom_start(int p, int model, bool stat, double c, double c0, double g0, double *m);
+extern int DFL_MOM_START;
+/* whether the router's classical quantile search (dfl_engine_icdf) takes F and f in one evaluation where the rule gives a
+ * Newton step's point to the general engine (route_dist2 of merged.jl: dfl_det_dist_both, the values of dfl_engine_dist bit
+ * for bit, so that the quantiles are unchanged bit for bit); 0: two evaluations, as before November 2026 (for checking) */
+extern int DFL_DIST2;
 
 /* ---- the user-level entry points (dfl_api.c) ---- */
 /* the validation shared by the entry points (and dfl_moments): the model, c (finite, at least DFL_CMIN), c0, g0, the start */
@@ -262,8 +390,20 @@ int dfl_check_args(int model, double c, double c0, double g0, bool stat, char *e
  * error estimate is not met (each point once); method 0 then follows the rule before (the double integral with c0 != 0 and a zero start except for c0 > 0 at x >= 0), a point flagged by the
  * double integral gets the single integral's value, a point flagged by the contour integral the double integral's value and, where that is flagged too, the single integral's, and the values of
  * the single and the contour integral below 1e-3 (a density in absolute value, a distribution function in the lower tail) are recomputed by the double integral (kept where it flags them);
- * with methods 2 and 3 the flagged value is returned.  Non-finite x: 0 at -Inf, 1 (cdf) or 0 (density) at Inf, NaN at NaN. */
+ * with methods 2 and 3 the flagged value is returned.  Non-finite x: 0 at -Inf, 1 (cdf) or 0 (density) at Inf, NaN at NaN.
+ * A point at which the line integral would exceed the bounds of the engine (DFL_RULEMAX, DFL_NODEMAX: c0 < 0 near zero with
+ * x > 0, and large x above the unit root) is refused before it is evaluated: method 0 then takes the conditional integral
+ * there, with its checks (verified, whatever dopt->verified; at large x above the unit root in models 2, 3 its one
+ * evaluation where the checked value is flagged, in model 1 the checked value whatever its flag), and dfl_warning names the
+ * call where such a value near c0 = 0 is flagged; models 1, 2, 3 far above the unit root (c > 4) take the conditional
+ * integral at x > 300 too, model 1 with c0 > c also at x < -20, and these points are refused above c = 14 (far_tail in
+ * dfl_api.c); kind 2 ends with dfl_cdf_range_check; method 1, and
+ * method 0 in model 4, which has the line integral only, return the error code 10 + the bound (DFL_BOUND_RULE,
+ * DFL_BOUND_PATH) with a message that names the arguments (dfl_bound_msg; other errors return 1).  With
+ * dopt->verified = 1 a point whose fallback is the line integral keeps its flagged value there, with a warning. */
 int dfl_automethod(int model, double c, double c0, double g0, bool stat, double x);
+/* the method of method 0 with verified = 1 (automethod_verified of DFExact.jl): 1, 2 or 3 as above */
+int dfl_automethod_verified(int model, double c, double c0, double g0, bool stat, double x);
 /* the regimes in which the one-evaluation default (verified = 0) is known to be brittle, decided from the parameters alone
  * (no computed diagnostics, so that they cost nothing): a message naming the regime and suggesting verified = true, or NULL;
  * method as in dfl_dist (the method requested, 0 automatic).  The user-level wrappers (R, Python, the MEX file) give it as
@@ -271,9 +411,498 @@ int dfl_automethod(int model, double c, double c0, double g0, bool stat, double 
 const char *dfl_brittle(int kind, int model, double c, double c0, double g0, bool stat, int method);
 int dfl_dist(int kind, int n, const double *x, int model, double c, double c0, double g0, bool stat, int method,
              const dfl_single_opts *so, const dfl_double_opts *dopt, double *out, int *nstatus, char *err, size_t errlen);
+/* The final check of a distribution function (cdf_range_check of DFExact.jl and DFDet.jl): a value below -1e-8 or above
+ * 1 + 1e-8 (DFL_CDF_RANGE_TOL) is an error (1) whose message names the call fn, its arguments args, the point (xname =
+ * x[k]) and the value.  Where the representations hold their errors are far below 1e-8, so such a value is a computation
+ * that failed, never rounding; the check costs nothing and recomputes nothing.  dfl_dist (kind 2), dfl_det_dist (kind 2)
+ * and dfl_det_coef (kind 2) apply it to every value they return. */
+#define DFL_CDF_RANGE_TOL 1e-8
+/* far above the unit root at large |x| (dfl_api.c, far_tail): with method 0, a zero start and c > DFL_FAR_C, at
+ * x > DFL_FAR_X in models 1, 2, 3 and in model 1 with c0 > c at x < -DFL_FAR_XNEG the conditional integral as at the points
+ * where the line integral exceeds the bounds of the engine; there and at those points, above c = DFL_FAR_CMAX an error (the
+ * conditional integral is off by up to 7.7e-5 in case DK at c = 16 and gives 1e44 in case DT) */
+#define DFL_FAR_C 4.0
+#define DFL_FAR_X 300.0
+#define DFL_FAR_XNEG 20.0
+#define DFL_FAR_CMAX 14.0
+int dfl_cdf_range_check(const char *fn, const char *args, const char *xname, int n, const double *x, const double *F, char *err, size_t errlen);
+/* the warning of the last call of dfl_dist, dfl_icdf or a function of the router (dfl_engine_*) on the calling thread, or
+ * NULL: points that the line integral refused and whose values from the conditional integral are flagged (route_warn of
+ * DFExact.jl), or, with dopt->verified = 1, flagged values kept because their fallback, the line integral, refused the
+ * point.  The user-level wrappers (R, Python, the MEX file) give it as a warning once per call, as the message of
+ * dfl_brittle; dfl_dist itself does not warn.  dfl_dist, dfl_icdf, every dfl_engine_* function and
+ * dfl_design_from_matrix clear it at their start; the other functions of the classical engine leave it as it is, and
+ * dfl_warning_clear clears it (a wrapper calls it before a call whose warning it reads) */
+const char *dfl_warning(void);
+void dfl_warning_clear(void);
 /* quantiles q of the probabilities p (in (0, 1)) by safeguarded Newton to the tolerance tol (1e-10), method as in dfl_dist; Fq, iter, conv
  * (may be NULL) receive the distribution function at q, the iteration counts and the convergence flags */
 int dfl_icdf(int n, const double *p, int model, double c, double c0, double g0, bool stat, int method, double tol,
              const dfl_single_opts *so, const dfl_double_opts *dopt, double *q, double *Fq, int *iter, int *conv, char *err, size_t errlen);
+
+/* =====================================================================================================================
+ * The general engine (dfl_det_*.c; a port of src/DFDet.jl and src/DFDet_paper2.jl of DFLimit.jl): the limiting law of the
+ * Dickey-Fuller t-ratio and its companions for any piecewise smooth deterministic design (polynomial trends of any order,
+ * breaks in level and slope at several dates, designs given by a function or by the regressor matrix of a sample),
+ * through the joint moment generating function of numerator and denominator as a small determinant and the inversion
+ * formula on paths around its singularities in the first argument.  Zero, fixed or stationary start, a local null value,
+ * GLS detrending, the statistic that detrends first.  Functions return 0, or an error code (1) with a message in err;
+ * the warnings of a call (the regimes where one evaluation is brittle, a large estimate of the rounding error) are in
+ * dfl_det_warning() on the calling thread.
+ * ===================================================================================================================== */
+/* A design: K regressors, piecewise polynomial on np pieces br[j] < r <= br[j+1] (0 = br[0] < ... < br[np] = 1; r = 0
+ * belongs to piece 0, a regressor is left-continuous at a break), the coefficient matrix of piece j at C + j (deg + 1) K,
+ * (deg + 1) x K column-major: column i holds the coefficients of r^k, k = 0..deg, of regressor i (of (r - br[j])^k with
+ * loc = 1).  first = 1: the statistic that detrends first (dfl_design_detrend_first).  The constructors allocate br and
+ * C (dfl_design_free releases them); a design filled by the caller is only read. */
+typedef struct {
+    int K, np, deg;
+    double *br;          /* np + 1 */
+    double *C;           /* np (deg + 1) K */
+    int loc;             /* 0: coefficients of r^k; 1: of (r - br[j])^k on piece j */
+    int first;           /* 0: the one-step regression of y_t on d(t/n) and y_{t-1}; 1: detrending first */
+} dfl_design;
+void dfl_design_free(dfl_design *D);
+int dfl_design_copy(const dfl_design *D, dfl_design *out);
+/* trend(p): d = (1, r, ..., r^p); p = -1 no deterministic terms (case DK), 0 an intercept (DU), 1 a linear trend (DT) */
+int dfl_design_trend(int p, dfl_design *D, char *err, size_t errlen);
+/* Perron's models with q breaks at the fractions lam (0 < lam_1 < ... < lam_q < 1): model 'A' (1, r, 1{r > lam_i}),
+ * 'B' (1, r, (r - lam_i)+), 'C' (both for every break) */
+int dfl_design_perron(char model, int q, const double *lam, dfl_design *D, char *err, size_t errlen);
+/* a design given by a function: f(r, out, ctx) writes the K regressors at r, smooth between the breaks (nb of them, inside
+ * (0, 1)); Chebyshev interpolants of the smallest degree 2^m - 1 >= 15 on each piece whose coefficients beyond the last
+ * that exceeds tol (1e-14) times the largest fall below it, up to maxdeg (96), re-expanded about the left ends of sub
+ * computational pieces (sub <= 0: ceil(deg/4)) in local coefficients (fdesign) */
+int dfl_design_fdesign(void (*f)(double r, double *out, void *ctx), void *ctx, int K, int nb, const double *breaks, double tol,
+                       int maxdeg, int sub, dfl_design *D, char *err, size_t errlen);
+/* the polynomial trend of order p in the orthonormal shifted Legendre basis (ltrend): the span of trend(p), G = I */
+int dfl_design_ltrend(int p, dfl_design *D, char *err, size_t errlen);
+/* the design of the limit from the n x K regressor matrix X (column-major) of a regression (design_from_matrix): the
+ * breaks after the indices TB[0..nb-1] (nb >= 0), or detected (nb < 0); tol (1e-8), maxdeg (40), minlen (10) as in Julia;
+ * dependent columns are dropped (with a warning) */
+int dfl_design_from_matrix(int n, int K, const double *X, int nb, const int *TB, double tol, int maxdeg, int minlen, dfl_design *D,
+                           char *err, size_t errlen);
+/* the same design for the statistic that detrends first (detrend_first) */
+int dfl_design_detrend_first(const dfl_design *D, dfl_design *out, char *err, size_t errlen);
+/* the regressors at r (K values) and the n x K matrix d(t/n), t = 1..n (regmat) */
+void dfl_design_value(const dfl_design *D, double r, double *out);
+void dfl_design_regmat(const dfl_design *D, int n, double *X);
+/* the breaks at which the design jumps (jumps): the break points br[j], 0 < j < np, in increasing order, at which some
+ * regressor's values on the two sides differ by more than DFL_JUMP_TOL times that regressor's range (its largest less its
+ * smallest value at the ends of the pieces) and by more than DFL_JUMP_ABS times its largest absolute value there (at least
+ * DFL_JUMP_ABS), the breaks whose J(lambda) enters the law (prep of DFDet.jl); the other breaks are kinks or computational
+ * breaks (fdesign, ltrend).  Into lam (room for np - 1 values; NULL: the count only); returns their number, 0 without
+ * deterministic terms.  The statistic (first) does not matter */
+#define DFL_JUMP_TOL 1e-6
+#define DFL_JUMP_ABS 1e-12
+int dfl_design_jumps(const dfl_design *D, double *lam);
+
+/* the options of the general engine's functions */
+#define DFL_START_ZERO 0
+#define DFL_START_FIXED 1
+#define DFL_START_STAT 2
+/* Volatility and persistence regimes (volpath and the keyword vol of DFLimit.jl): nreg >= 1 regimes between the break
+ * dates breaks[0..nreg-2] (strictly increasing in (0, 1)); omega[0..nreg-1] the standard deviations of the innovations on
+ * the regimes (any positive scale: they are scaled so that the integral of omega^2 is one; NULL: all equal); c (NULL: the
+ * c of the call on every regime) or c[0..nreg-1] the local-to-unity parameter of each regime.  One regime with the c of
+ * the call is the engine itself. */
+typedef struct {
+    int nreg;
+    const double *breaks;
+    const double *omega;
+    const double *c;
+} dfl_vol;
+typedef struct {
+    double c0;           /* the local null value: the t-ratio of phi = 1 + c0/n (0) */
+    int start;           /* DFL_START_ZERO (J(0) = 0), DFL_START_FIXED (J(0) = gamma0), DFL_START_STAT (J(0) ~ N(0, -1/(2c)), c < 0) */
+    double gamma0;       /* the fixed start (0) */
+    double gls;          /* GLS detrending at abar = 1 + gls/n (gls < 0), NaN: least squares (the default) */
+    int verified;        /* 0 (default): one evaluation; 1: the checked computation (two rules, a third where they differ by vtol) */
+    double vtol;         /* 1e-9 */
+    double phi, hfac;    /* the outer contour: its asymptotic angle (NaN: the default rule) and the factor of its step (NaN: by the
+                          * rule of one evaluation of the t-ratio, DFL_RULE_*; 1 for the other statistics) */
+    int method;          /* the t-ratio of dfl_det_dist, dfl_det_quantile: DFL_DET_AUTO (the default), DFL_DET_LINE, DFL_DET_PATHS */
+    int rule;            /* the rule of one evaluation of the t-ratio's inversion on paths (DFL_RULE_AUTO, the default; below) */
+    int n, ntail;        /* the Gauss-Legendre nodes per panel of the U-shapes and on the tails of their rays (<= 0: by the rule) */
+    /* the extensions of the limit (the t-ratio's dfl_det_dist and dfl_det_quantile; vol also dfl_hegy_t3*): */
+    const dfl_vol *vol;  /* volatility and persistence regimes (NULL: none, the default) */
+    double rho;          /* a normal component: the limit rho tau_c0 + sqrt(1 - rho^2) Z, Z standard normal and independent, rho in
+                          * [-1, 1] (1: the t-ratio itself, the default; 0: the standard normal law) */
+} dfl_det_opts;
+/* The rules of one evaluation of the t-ratio's inversion on paths (dfl_det_dist, dfl_det_quantile, and the paths that the
+ * line integral leaves to them; PATH_RULES and path_region of DFDet.jl, November 2026): (hfac, n, ntail, and n, ntail with a
+ * fixed start), hfac the factor of the step of the outer hyperbola, n the nodes per panel of the U-shapes and ntail those of
+ * the tails of their rays.  DFL_RULE_PRESENT the rule until November 2026 (1, 24, 40; 48, 64), also taken by verified = 1;
+ * DFL_RULE_THIN (1.5, 16, 32; 32, 48); DFL_RULE_INNER the thin inner rule on the present hyperbola; DFL_RULE_OUTER the
+ * present inner rule on the thin hyperbola; DFL_RULE_FINE the thin inner rule on the present hyperbola with half its step;
+ * DFL_RULE_FINESTEP (a fixed start without deterministic terms) the present inner rule on the present hyperbola with the step
+ * min(1/2, 2.5/(g0 |c0|)) times its own where it is flatter than 70 degrees.  DFL_RULE_AUTO: by regions of the start, the
+ * deterministic terms, c and c0 (the README, "The rules of one evaluation"); hfac (a number), n and ntail override the rule.
+ * On the vertical line (above the unit root) hfac does not apply and the line keeps its 24 nodes per panel.  Under
+ * volatility and persistence regimes (vol) the outer hyperbola starts at 70 degrees, where the engine's designs start at
+ * 45, and the thin outer step of DFL_RULE_THIN and DFL_RULE_OUTER is 2 times the step of that hyperbola (DET_VOL_PHI,
+ * DET_VOL_HFAC of dfl_det_int.h); a given phi or hfac is taken as given. */
+#define DFL_RULE_AUTO 0
+#define DFL_RULE_PRESENT 1
+#define DFL_RULE_THIN 2
+#define DFL_RULE_INNER 3
+#define DFL_RULE_OUTER 4
+#define DFL_RULE_FINE 5
+#define DFL_RULE_FINESTEP 6
+/* the rule of DFL_RULE_AUTO (path_region): fixed a fixed start g0 != 0, rank1 a design without deterministic terms (a
+ * numerator of rank one, no negative root) */
+int dfl_det_path_region(int fixed, int rank1, double c, double c0);
+/* the method of the t-ratio's distribution function, density and quantiles: DFL_DET_AUTO the line integral with the explicit
+ * kernel where it covers the design and the rule takes it (c0 = 0 and c >= -20: dfl_det_line.c), the inversion on paths
+ * around the roots otherwise; DFL_DET_LINE the line integral (an error with the reason where it does not cover the design,
+ * the start or the options: no deterministic terms, continuous designs that do not vanish at the origin and whose span is
+ * closed under differentiation, such as polynomial trends and an intercept with sines and cosines, the statistic that
+ * detrends first for continuous designs that do not vanish at the origin; a zero or a stationary start; least squares
+ * detrending); DFL_DET_PATHS the inversion on paths.  With a volatility path (vol) DFL_DET_AUTO and DFL_DET_PATHS (the
+ * inversion on paths of the volatility transform); with rho != 1 DFL_DET_AUTO, DFL_DET_SHIFT (the formula along parabolas
+ * with the shift of the argument, which DFL_DET_AUTO takes wherever the formula covers the law: c from -550 to
+ * DFL_PAR_CMAX, to DFL_PAR_CMAX_FIXED with a fixed start, to -1e-4 with a stationary start), DFL_DET_LINES (the inversion
+ * on two lines with the normal component in the kernel) and DFL_DET_MIXTURE (the normal average of the t-ratio's
+ * distribution function on the old engines) */
+#define DFL_DET_AUTO 0
+#define DFL_DET_LINE 1
+#define DFL_DET_PATHS 2
+#define DFL_DET_LINES 3
+#define DFL_DET_MIXTURE 4
+#define DFL_DET_SHIFT 5
+void dfl_det_defaults(dfl_det_opts *o);
+/* the largest c at which the general engine computes: DFL_DET_CMAX0 = 20 without deterministic terms (K = 0), with any
+ * start; with them DFL_DET_CMAX = 16, and DFL_DET_CMAX_FIXED = 10 with a fixed start (dfl_det_cmax); above, every function
+ * of the general engine refuses with an error that names the statistic, and the router (dfl_autoengine) takes the
+ * classical engine.  Above the unit root the transform has one root of the order 2c e^{-2c}, and the reciprocal roots, the
+ * eigenvalues of a small matrix, span e^{2c}: with deterministic terms the others are lost in double precision from about
+ * c = 17, and with a fixed start the coefficient statistic was off by 3e-5 at c = 12 (the range in which the engine is
+ * checked against the classical engine and DFKan of DFLimit.jl; GEN_CMAX0, GEN_CMAX, GEN_CMAX_FIXED of DFDet.jl) */
+#define DFL_DET_CMAX0 20.0
+#define DFL_DET_CMAX 16.0
+#define DFL_DET_CMAX_FIXED 10.0
+double dfl_det_cmax(const dfl_design *D, int start, double gamma0);
+/* the warnings of the last call on this thread, or NULL: every user-level function of the general engine, every
+ * dfl_engine_* function and dfl_design_from_matrix clear them at their start (a composite call keeps those of its parts);
+ * dfl_det_warning_clear clears them (a wrapper calls it before a call whose warning it reads) */
+const char *dfl_det_warning(void);
+void dfl_det_warning_clear(void);
+void dfl_det_empty_caches(void);      /* drop the cached prepared designs and outer paths (empty_caches!) */
+
+/* The t-ratio's distribution function (kind 2) and density (kind 1) of the limit (U - c0 V)/sqrt(V) at x[0..n-1] under
+ * phi = 1 + c/n (dist_cdf, dist_pdf), and its p-quantiles (dist_quantile), by the formula along parabolas (dfl_par.c, a
+ * port of src/DFPar.jl of DFLimit.jl; Gil-Pelaez for U - c0 V - x sqrt(V), the characteristic function integrated along
+ * the parabolas t2 = om t1^2 - c0 t1 and tabulated once for a law, every value one integral of a fixed kernel): one
+ * method for every design, start, GLS detrending, the statistic that detrends first, c0 and a volatility path with one c
+ * or a c per regime (o->vol).  Since the breaking release of December 2026:
+ *   - c (every c of the regimes) must be at most DFL_PAR_CMAX = 12 (beyond, the transform is not resolved in double
+ *     precision) and at least -550; otherwise an error that says so.  With a fixed start (gamma0 != 0) every c must be
+ *     at most DFL_PAR_CMAX_FIXED = 4 (3 before December 2026): up to it the ten designs tried resolve, gamma0 from 0.5
+ *     to 5 and c0 from -7 to c.  Those designs have at most two breaks; with two breaks or more the values could be wrong
+ *     without a warning until 19 December 2026, when the coefficients of the start's numerator came to be taken from
+ *     several circles (nodedata in dfl_par.c; the laws of that kind are in c/test/par_ref.txt).  At c = 4.5 and 5 some
+ *     designs trip again and beyond c = 5 the tables of an intercept fail,
+ *     and the old engines, to which the guard would hand such values, are documented to 3e-6 only there and refuse some
+ *     cases.  A fixed start with gamma0 = 0 is the zero start.
+ *   - There is no choice of method: o->method must be DFL_DET_AUTO (any other value is an error that says the option was
+ *     removed); o->rule, o->phi, o->hfac (the rules of the old inversion on paths) apply to the check of verified = 1 only
+ *     and are an error otherwise; o->n, o->ntail are an error.
+ *   - o->verified = 1: every value a second time by the old checked engines (the classical engine with verified = 1 for a
+ *     classical case DK, DU, DT, SK, SU, ST, DG without vol, the general engine's checked inversion on paths otherwise).
+ *     Where the two agree within o->vtol (the density relative to max(1, f)) the formula's values are returned; where they
+ *     differ by more, or the second evaluation has no value, NaN is returned there, with a warning (dfl_det_warning) that
+ *     names the largest difference, both values, vtol and the number of such arguments (until 19 December 2026 the
+ *     formula's value was returned with the warning); a quantile whose check fails is NaN.  Where the old engines refuse
+ *     the case, an error ("there is no second evaluation").
+ *   - The guard: where the method leaves its table of Psi unresolved beyond 5e-9 (a few fixed starts with a large
+ *     |c gamma0|), or, with a fixed start, where the exponent s N(s)/P(s) from the coefficients stored at a node differs
+ *     from the direct evaluation by more than 1e-9 or the transform from them has a modulus above exp(1e-8) (the nodes'
+ *     checks at s = +-i u from below the smallest pole to far beyond the largest, at the set-up of the law; they cost 4 to 6
+ *     per cent of the set-up of a law with a fixed start and nothing otherwise), the value is taken from the old engines
+ *     by a fixed rule (the classical engine for a classical case, the general engine's inversion on paths otherwise or
+ *     where the classical one refuses), with a warning that names the case and the check that failed; where the inversion
+ *     on paths has no value either, NaN with a second warning.
+ *   - The laws built are kept in a cache of eight (dfl_det_empty_caches empties it), behind a lock that an evaluation
+ *     holds; a vector of PAR_NTHR = 16 points or more is spread over the threads (dfl_nworkers).
+ *   - o->rho != 1 (a normal component) goes through dfl_det_dist_old and dfl_det_quantile_old with every option, whose
+ *     method DFL_DET_AUTO takes the same formula with the shift of the argument (since December 6, 2026): the value at x/rho
+ *     with the parabolic transform on the line Im om = (1 - rho^2)/(2 rho^2), the Poisson average of the law's real-axis
+ *     table (the shifted laws cached as the laws are); with verified = 1, rho = -1 and c outside the formula's range the
+ *     old engines as before (below).
+ * Non-finite x: 0 at -Inf, 1 (cdf) or 0 (density) at Inf, NaN at NaN.  The distribution function is returned in [0, 1]
+ * (far in the tails the rounding left values up to about 1e-10 outside, which are set to 0 or 1; with any rho).  With a
+ * numerator of rank one (no deterministic terms, GLS detrending) and c0 > 0 the density is infinite at
+ * x* = -2 sqrt(lam c0) (lam = 1/2, or (1 + gamma0^2)/2 with a fixed start), and Inf is returned there.  The quantiles: a
+ * bracket by doubling steps from x0 (NaN: -1.5), then Newton's method safeguarded by bisection to |dx| < tol (NaN or
+ * <= 0: 1e-11). */
+#define DFL_PAR_CMAX 12.0
+#define DFL_PAR_CMAX_FIXED 4.0
+int dfl_det_dist(int kind, const dfl_design *D, int n, const double *x, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+/* the old function (before December 2026): the general engine's line integral or inversion on paths by o->method and the
+ * rules, with its checks and its range of c (dfl_det_cmax); non-finite x as above.  The points of one call share the paths
+ * of the inversion (as in Julia, where the values depend on the points evaluated together only through the rules of the
+ * paths, far below 1e-10).  The other functions of the general engine (the normal component, the regions, verified = 1 and
+ * the guard of dfl_det_dist) call it. */
+int dfl_det_dist_old(int kind, const dfl_design *D, int n, const double *x, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+/* the distribution function F and the density f of the inversion on paths (method paths) at the finite points x from one pass
+ * (dist_both of DFDet.jl): the values of dfl_det_dist (kinds 2 and 1, method paths) bit for bit, one evaluation by the rule
+ * of DFL_RULE_AUTO; o supplies c0, the start, gamma0 and gls only.  F ends with the final check */
+int dfl_det_dist_both(const dfl_design *D, int n, const double *x, double c, const dfl_det_opts *o, double *F, double *f, char *err, size_t errlen);
+/* the p-quantiles (dist_quantile) by the formula along parabolas (above); verified = 1 checks F(q) = p by the old engines
+ * (NaN where they differ by more than vtol, with a warning) */
+int dfl_det_quantile(const dfl_design *D, int n, const double *p, double c, double x0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+/* the guard's count: the values that the cached law of (D, c, o: c0, the start, gamma0, gls, vol) has handed to the old
+ * engines so far (Q.neng of DFPar.jl), or -1 where that law is not in the cache; a caller takes the difference around a
+ * call of dfl_det_dist or dfl_det_quantile (the law of a call is the last one used, never dropped by its own call) */
+int dfl_det_par_handed(const dfl_design *D, double c, const dfl_det_opts *o);
+/* the old function: Newton's method from x0 (NaN: -2) to tol (1e-9), the safeguarded search where it does not converge */
+int dfl_det_quantile_old(const dfl_design *D, int n, const double *p, double c, double x0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+/* the coefficient statistic (U - c0 V)/V of n(phi^ - phi0): distribution function (kind 2) and density (kind 1) at y, its
+ * quantiles from y0 (-10), and its distribution function by the inversion of Gil-Pelaez (coef_cdf_gp, N 60000, umax 4000) */
+int dfl_det_coef(int kind, const dfl_design *D, int n, const double *y, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+int dfl_det_coef_quantile(const dfl_design *D, int n, const double *p, double c, double y0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+int dfl_det_coef_cdf_gp(const dfl_design *D, int n, const double *y, double c, const dfl_det_opts *o, int N, double umax, double *out, char *err, size_t errlen);
+/* coef_cdf_gp by default (a zero or stationary start, c <= DFL_GP_INV_CMAX) the single inversion of Bao and Kan with the
+ * branch of the square root of the determinant from the pivots at each point, tol (NaN or 0: 1e-12) its absolute
+ * tolerance, errest (may be NULL) its estimates; method DFL_METHOD_GRID (or N, umax > 0, or a fixed start) the fixed grid
+ * of before with its refusal, DFL_METHOD_INVERSION forces the single inversion; a warning names the points whose estimate
+ * exceeds the tolerance */
+int dfl_det_coef_cdf_gp_x(const dfl_design *D, int n, const double *y, double c, const dfl_det_opts *o, int method, int N, double umax, double tol, double *out, double *errest, char *err, size_t errlen);
+/* the moments E tau^k, k = 1..pmax, and the differences to the rule of twice the step (dist_moments; errest may be NULL) */
+int dfl_det_moments(const dfl_design *D, double c, int pmax, const dfl_det_opts *o, double *m, double *errest, char *err, size_t errlen);
+/* the asymptotic local power at c[0..n-1] of the level test of phi = 1 + c0/n (statistic 0: the t-ratio, by
+ * dfl_det_quantile and dfl_det_dist, the formula along parabolas, as local_power of DFLimit.jl; 1: the coefficient
+ * statistic; local_power) */
+int dfl_det_local_power(const dfl_design *D, int n, const double *cs, double level, int statistic, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+/* P(U - aV <= b) (kind 2) and its density (kind 1) at b[0..n-1]; a = NaN: P(V <= b) and its density (lin_cdf, lin_pdf,
+ * v_cdf, v_pdf); the p-quantile of U - aV from b0 (lin_quantile) */
+int dfl_det_lin(int kind, const dfl_design *D, int n, const double *b, double a, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+int dfl_det_lin_quantile(const dfl_design *D, double p, double a, double c, double b0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+/* the power envelope of Elliott, Rothenberg and Stock for trend(-1), trend(0), trend(1) (power_envelope) */
+int dfl_det_power_envelope(const dfl_design *D, int n, const double *cs, double level, double *out, char *err, size_t errlen);
+/* ADFmax: distribution function (kind 2), density (kind 1), quantile from x0 (adfmax_cdf, adfmax_pdf, adfmax_quantile) */
+int dfl_det_adfmax(int kind, const dfl_design *D, int n, const double *x, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+int dfl_det_adfmax_quantile(const dfl_design *D, double p, double c, double x0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+/* P{U <= g(V)}: type 1 the line g(v) = par[1] + par[0] v, type 2 the parabola par[0] sqrt(v) + par[1] v (region_prob); the
+ * parabola is the t-ratio's region, computed since December 6, 2026 by dfl_det_dist (the formula along parabolas, with its
+ * options and range of c) at x = par[0], c0 = par[1], the line by the old engines (dfl_det_lin) */
+int dfl_det_region(const dfl_design *D, int type, const double *par, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+/* the companions: the point-optimal statistic against cbar and its envelope (pt_cdf, pt_pdf, pt_quantile, pt_power,
+ * pt_envelope; zero start; by default the single inversion of Bao and Kan up to c = DFL_PT_INV_CMAX, the inversion of
+ * Gil-Pelaez on a grid of N steps to umax beyond or where N or umax is given (0 for 60000, 4000)), the LM statistic (lm_cdf,
+ * lm_quantile, lm_power: for trend functions whose span contains the constant and a linear trend, an error otherwise; the
+ * span is decided on the values of the piecewise polynomial design, exactly for polynomial trends, breaks and dummies, to
+ * 1e-6 for the interpolants of a function design and a design from a matrix), MZ_alpha and MSB with the data GLS-detrended
+ * at gls (mza_cdf, mza_quantile, msb_cdf, msb_quantile) */
+int dfl_det_pt(int kind, const dfl_design *D, int n, const double *q, double cbar, double c, int N, double umax, double *out, char *err, size_t errlen);
+int dfl_det_pt_quantile(const dfl_design *D, double p, double cbar, int N, double umax, double *q, char *err, size_t errlen);
+int dfl_det_pt_power(const dfl_design *D, double cbar, double c, double level, int N, double umax, double *b, double *power, char *err, size_t errlen);
+int dfl_det_pt_envelope(const dfl_design *D, int n, const double *cs, double level, int N, double umax, double *out, char *err, size_t errlen);
+/* the same with the method (pt_method): 0 automatic, the single inversion of Bao and Kan up to c = DFL_PT_INV_CMAX (the
+ * branch of the transform from the pivots, the tail completed by integration by parts, no limit on q; regula falsi for the
+ * quantiles with the values along the ray kept), the fixed grid beyond and where N or umax is given (> 0); DFL_METHOD_GRID
+ * the grid of before with its refusals; DFL_METHOD_INVERSION forces the single inversion; tol (NaN or 0: 1e-12), errest
+ * (may be NULL) the estimates (NaN on the grid); a warning names the points whose estimate exceeds the tolerance */
+int dfl_det_pt_x(int kind, const dfl_design *D, int n, const double *q, double cbar, double c, int method, int N, double umax, double tol, double *out, double *errest, char *err, size_t errlen);
+int dfl_det_pt_quantile_x(const dfl_design *D, double p, double cbar, int method, int N, double umax, double tol, double *q, double *errest, char *err, size_t errlen);
+int dfl_det_pt_power_x(const dfl_design *D, double cbar, double c, double level, int method, int N, double umax, double tol, double *b, double *power, char *err, size_t errlen);
+int dfl_det_pt_envelope_x(const dfl_design *D, int n, const double *cs, double level, int method, int N, double umax, double tol, double *out, char *err, size_t errlen);
+int dfl_det_lm_cdf(const dfl_design *D, int n, const double *x, double c, double *out, char *err, size_t errlen);
+int dfl_det_lm_quantile(const dfl_design *D, double p, double c, double *q, char *err, size_t errlen);
+int dfl_det_lm_power(const dfl_design *D, int n, const double *cs, double level, double *q, double *out, char *err, size_t errlen);
+int dfl_det_mza_cdf(const dfl_design *D, int n, const double *y, double c, double gls, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+int dfl_det_mza_quantile(const dfl_design *D, double p, double c, double gls, double y0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+int dfl_det_msb_cdf(const dfl_design *D, int n, const double *x, double c, double gls, double *out, char *err, size_t errlen);
+int dfl_det_msb_quantile(const dfl_design *D, double p, double c, double gls, double *q, char *err, size_t errlen);
+
+/* ---- the extensions of the limit (dfl_det_ext.c; src/DFDet_vol.jl, src/DFDet_cov.jl, src/DFDet_seas.jl of DFLimit.jl) ----
+ * Volatility and persistence regimes (o->vol of dfl_det_dist, dfl_det_quantile): the limit (U - c0 V)/sqrt(V) of the
+ * process dJ = c(r) J dr + omega(r) dW with c and omega piecewise constant between known dates, by the inversion on paths
+ * of its transform (every c in [-480, 0]; o->gls, a design that detrends first and the stationary start as without it, the
+ * stationary start being that of the first regime, J(0) ~ N(0, omega_1^2/(-2 c_1)), which needs c < 0 on the first regime;
+ * a fixed start with gamma0 != 0 is refused with more than one regime; method DFL_DET_AUTO or DFL_DET_PATHS; the rules of
+ * one evaluation and verified as without it).  A normal component (o->rho): the limit
+ * rho tau_c0 + sqrt(1 - rho^2) Z of the covariate-augmented t-ratio of Hansen (1995) at c0 = dfl_cadf_c0(c, rho, R) and
+ * of the t-ratio of the slope in a predictive regression with a regressor local to unity at c0 = dfl_predictive_c0(c,
+ * rho, b) (least squares detrending, the one-step regression; method DFL_DET_AUTO, DFL_DET_SHIFT, DFL_DET_LINES or
+ * DFL_DET_MIXTURE; negative rho by the reflection, rho = 0 the normal law).  The two are not implemented together.
+ * The computations of a normal component: the shift of the argument (DFL_DET_SHIFT, the default since December 6, 2026):
+ * the parabolic transform of rho tau_c0 + sqrt(1 - rho^2) Z is that of tau_c0 at (om + i (1 - rho^2)/2)/rho^2 up to a real
+ * constant, so the value at x is the formula along parabolas at x/rho with the transform on the line Im om = (1 - rho^2)/
+ * (2 rho^2), on which it is the Poisson average of the real-axis transform that the law of tau_c0 tabulates (dfl_par.c; a
+ * first value costs the law's tables and the shifted ones, a further one microseconds; where a real table is not resolved,
+ * the normal average on the old engines with a warning); DFL_DET_AUTO takes it wherever the formula covers the law (c from
+ * -550 to 12, to 4 with a fixed start, to -1e-4 with a stationary start; every rho, c0 and start), and outside that range
+ * and with verified = 1 the rule of before: the inversion on two lines (DFL_DET_LINES) for 0.1 <= rho^2 <= 0.99 with a zero
+ * or stationary start at c <= 0, the normal average on the old engines (DFL_DET_MIXTURE) otherwise.  verified = 1 computes
+ * the other route as well and returns the normal average on the checked distribution function, with a warning, where the
+ * two differ by more than vtol. */
+/* the checks of a volatility path (volpath): 0, or 1 with the message in err */
+int dfl_vol_check(const dfl_vol *v, char *err, size_t errlen);
+/* The transform under regimes (src/DFDet_vol.jl, src/DFDet_step.jl): below DFL_STEP_MIN regimes the model that carries the
+ * value of the path at every regime date as a functional (its cost the cube of the number of regimes), from DFL_STEP_MIN on
+ * the model by two sweeps over the regimes, with the design's own functionals only, whose cost is linear in the number of
+ * regimes (dfl_det_step.c; the linear system of the paper's section on the joint moment generating function, the
+ * differential equation there, solved backward and forward by a 2 x 2 transfer matrix per regime); the same statistic and the
+ * same values to rounding (1e-11 or better in the distribution function), so that a path with one regime per observation is
+ * practical (a first value at 681 regimes in about a second, further values in milliseconds).  The seasonal statistics
+ * (dfl_hegy_t3) keep the first model.  DFL_STEP_MIN = 6 (STEP_MIN of DFLimit.jl, where the second model was the faster from
+ * six regimes on in each of six cases); INT_MAX turns the second model off, 2 takes it for every path. */
+extern int DFL_STEP_MIN;
+/* The variance profile of a series (variance_profile of DFLimit.jl): the standard deviations of a path with one regime per
+ * observation, estimated from y[0..n-1] for the design D, the path at which dfl_det_dist, dfl_det_quantile and the router
+ * compute the limit of the t-ratio when the innovation variance changes over the sample in an unknown way (the estimator of
+ * the proposition "An estimated variance path" of the lead paper).  lags: the number of lagged differences of the
+ * regression of the statistic.  residuals DFL_PROFILE_NULL (the default; the unit root imposed): the differences of y
+ * regressed on the differenced trend functions (columns that vanish dropped, the jumps of d left in, so that a break in the
+ * level is an impulse that fits its observation), those residuals on their own first lags lags, the squared residual of an
+ * observation that follows a jump of d replaced by that of the next observation, and those of the first lags + 1
+ * observations by the mean of the first lags + 1 that the second regression gives; DFL_PROFILE_LEVEL: the residuals of the
+ * one-step regression of the differences on the trend functions, an impulse for each observation that follows a jump, the
+ * lagged level and lags lagged differences instead, with the same replacements (it estimates the same profile, but the
+ * test then rejects too often in samples of the usual size; it is there for the comparison).  Out: breaks[0..n-2] = t/n and
+ * omega[0..n-1] the standard deviations scaled as a volatility path has them (the integral of omega^2 one), for a dfl_vol
+ * {n, breaks, omega, NULL}.  Refused: lags < 0, a series that is not finite, n < 2 lags + K + 6 and a residual that is zero
+ * to rounding (below 1e-12 of the size of the differences). */
+#define DFL_PROFILE_NULL 0
+#define DFL_PROFILE_LEVEL 1
+int dfl_variance_profile(int n, const double *y, const dfl_design *D, int lags, int residuals, double *breaks, double *omega, char *err, size_t errlen);
+/* the local null value of the covariate-augmented t-ratio, c (1 - 1/(rho R)) (0 at c = 0; R NaN: |rho|), and of the
+ * predictive regression, c - b/rho (rho in [-1, 1] and not 0) */
+int dfl_cadf_c0(double c, double rho, double R, double *c0, char *err, size_t errlen);
+int dfl_predictive_c0(double c, double rho, double b, double *c0, char *err, size_t errlen);
+/* the first t-ratio of the regression of Hylleberg, Engle, Granger and Yoo at a harmonic frequency (hegy_t3_cdf,
+ * hegy_t3_pdf, hegy_t3_quantile): t3 = (R - c0 V)/sqrt(V) of the complex Ornstein-Uhlenbeck process and its residual on the
+ * deterministic terms of the design D (any design of the engine; trend(-1) no seasonal terms, trend(0) seasonal dummies,
+ * trend(1) seasonal dummies and seasonal trends), distribution function (kind 2) or density (kind 1), by the sum of the
+ * residues at the roots of the engine's determinant along the outer contour; c <= 0 (with o->vol: the c of the regimes,
+ * c[] of the path or the c of the call), zero start; o supplies c0, vol, verified and vtol (NULL: the defaults).  The
+ * quantiles by Newton's method from x0 (NaN: -2) to tol (NaN or <= 0: 1e-10) */
+int dfl_hegy_t3(int kind, const dfl_design *D, int n, const double *x, double c, const dfl_det_opts *o, double *out, char *err, size_t errlen);
+int dfl_hegy_t3_quantile(const dfl_design *D, int n, const double *p, double c, double x0, double tol, const dfl_det_opts *o, double *q, char *err, size_t errlen);
+
+/* ---- one interface over the two engines (dfl_det_route.c; merged.jl of DFLimit.jl) ----
+ * A computation names a classical case (D NULL: model 1 DK/SK, 2 DU/SU, 3 DT/ST, 4 DG, with start 0, 1 (g0 != 0) or 2) or a
+ * design D (with start, g0 and gls: NaN for least squares, cbar for GLS detrending).  engine: DFL_ENGINE_AUTO (the default
+ * rule, dfl_autoengine: for a case code after the classical engine's checks of the arguments, which give their errors;
+ * for a design where the classical engine accepts it, the general engine elsewhere), DFL_ENGINE_CLASSICAL, DFL_ENGINE_GENERAL.
+ * With engine auto a method other than 0 or verified = 1 keeps the classical engine (its representations and its checked
+ * computation, as before the merge). */
+#define DFL_ENGINE_AUTO 0
+#define DFL_ENGINE_CLASSICAL 1
+#define DFL_ENGINE_GENERAL 2
+typedef struct {
+    const dfl_design *D;  /* the design, or NULL: the classical case model */
+    int model;            /* (D NULL) 1, 2, 3, 4 */
+    int start;            /* DFL_START_ZERO, DFL_START_FIXED, DFL_START_STAT */
+    double g0;            /* the fixed start */
+    double gls;           /* (a design) NaN, or GLS detrending at cbar */
+} dfl_spec;
+/* method of dfl_engine_dist and dfl_engine_icdf: 0 automatic, 1 the line integral, 2 the double (conditional) integral, 3 the
+ * contour integral of the classical engine; where the general engine computes (engine general, or a design the classical
+ * engine does not have) 0 is its own rule, 1 its line integral with the explicit kernel and DFL_METHOD_PATHS its inversion on
+ * paths (a design that is a classical case takes them with DFL_METHOD_PATHS under engine auto too; a case code needs
+ * engine general) */
+#define DFL_METHOD_PATHS 4
+/* the functions of the rule */
+#define DFL_F_DIST 1
+#define DFL_F_ICDF 2
+#define DFL_F_MOM 3
+#define DFL_F_LINCDF 4
+#define DFL_F_ADFMAX 5
+#define DFL_F_ENVELOPE 6
+#define DFL_F_REGION 7
+/* the engine of engine = auto for a computation the classical engine accepts: DFL_ENGINE_CLASSICAL or DFL_ENGINE_GENERAL;
+ * x: the point of the t-ratio (DFL_F_DIST), a of the linear form (DFL_F_LINCDF); gls the cbar of case DG's linear form */
+int dfl_autoengine(int f, int model, int stat, double g0, double gls, double c, double c0, double x);
+/* The t-ratio of a case or a design (ltratio_cdf, ltratio_pdf, ltratio_icdf): distribution function (kind 2) or density
+ * (kind 1) at x[0..n-1], and the p-quantiles to tol (NaN or <= 0: 1e-11, from x0 = -1.5), by the formula along parabolas
+ * for the design of S (a case code: its design, trend(-1), trend(0), trend(1), DG trend(1) GLS-detrended at cbar = -13.5),
+ * as dfl_det_dist and dfl_det_quantile (one method; c <= DFL_PAR_CMAX = 12; verified = 1 a second evaluation by the old
+ * checked engines, the classical engine for a classical case; the guard).  Since the breaking release of December 2026 the
+ * arguments engine and method must be DFL_ENGINE_AUTO (0) and 0: any other value is an error that names the removed choice
+ * (they keep their meaning only with a normal component, rho != 1, in the _ext forms).  A case code with g0 != 0 must be
+ * DK, DU or DT (model 1, 2, 3 with a zero start).  The router's choice of engine and method as before is in the _old
+ * functions below, which the other functions of the router call.  The distribution function is returned in [0, 1] (as
+ * dfl_det_dist; also by the _ext form with any rho). */
+int dfl_engine_dist(int kind, int n, const double *x, const dfl_spec *S, double c, double c0, int engine, int method, int verified, double *out, char *err, size_t errlen);
+int dfl_engine_icdf(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, int method, double tol, double *q, char *err, size_t errlen);
+/* the old functions (before December 2026): method and verified as in dfl_dist, the engine by dfl_autoengine; the quantiles
+ * to tol (1e-10) */
+int dfl_engine_dist_old(int kind, int n, const double *x, const dfl_spec *S, double c, double c0, int engine, int method, int verified, double *out, char *err, size_t errlen);
+int dfl_engine_icdf_old(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, int method, double tol, double *q, char *err, size_t errlen);
+/* the same with the extensions of the limit (ltratio_cdf, ltratio_pdf, ltratio_icdf with vol and rho; ext_dist, ext_icdf of
+ * merged.jl): vol (NULL: none) a volatility path, rho a normal component (1: none); with either the general engine computes
+ * (dfl_det_dist, dfl_det_quantile with o->vol, o->rho) the case or design of S, engine classical is refused, and method is 0
+ * automatic, 1 (the line integral, refused with either), DFL_METHOD_PATHS, DFL_METHOD_SHIFT, DFL_METHOD_LINES or
+ * DFL_METHOD_MIXTURE (the methods of rho: DFL_DET_SHIFT, DFL_DET_LINES, DFL_DET_MIXTURE); the quantiles start at the normal
+ * approximation from the moments of the t-ratio (at the mean of the c of the regimes; with rho those of
+ * rho tau + sqrt(1 - rho^2) Z).  Without vol and rho the functions above. */
+#define DFL_METHOD_LINES 8
+#define DFL_METHOD_MIXTURE 9
+#define DFL_METHOD_SHIFT 10
+int dfl_engine_dist_ext(int kind, int n, const double *x, const dfl_spec *S, double c, double c0, int engine, int method, int verified,
+                        const dfl_vol *vol, double rho, double *out, char *err, size_t errlen);
+int dfl_engine_icdf_ext(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, int method, double tol,
+                        const dfl_vol *vol, double rho, double *q, char *err, size_t errlen);
+/* (since December 2026: with rho = 1 the formula along parabolas, as dfl_engine_dist and dfl_engine_icdf, vol with them;
+ * with rho != 1 the old functions below, which these are as before; the old functions with rho = 1 and no vol are
+ * dfl_engine_dist_old and dfl_engine_icdf_old) */
+int dfl_engine_dist_ext_old(int kind, int n, const double *x, const dfl_spec *S, double c, double c0, int engine, int method, int verified,
+                            const dfl_vol *vol, double rho, double *out, char *err, size_t errlen);
+int dfl_engine_icdf_ext_old(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, int method, double tol,
+                            const dfl_vol *vol, double rho, double *q, char *err, size_t errlen);
+/* The single inversion of Bao and Kan and the moments from jets in the router (dfl_det_route.c; inv_* of merged.jl): the
+ * coefficient statistic (dfl_engine_coef, dfl_engine_coef_icdf, dfl_engine_coef_pdf, dfl_engine_coef_mom), the linear form
+ * (dfl_engine_lincdf), the power envelope (dfl_engine_envelope) and the moments of the t-ratio (dfl_engine_mom) take them by
+ * default (method 0 with engine auto) in the six classical cases DK, DU, DT (zero or fixed start), SK, SU, ST, up to
+ * c = DFL_INV_CMAX, within the regions of the functions below; the functions without the suffix _x are those with the
+ * default options.  The options (dfl_inv_opts; NULL: the defaults): method 0 (automatic), DFL_METHOD_INVERSION (forces the
+ * single inversion, the jets for the moments: an error with engine general or another case), DFL_METHOD_ENGINE (the
+ * engines' computation of before, which reproduces those values; also engine classical or general and case DG), and for
+ * the coefficient statistic's distribution function and quantiles 1, 2, 3, DFL_METHOD_PATHS the representations of the
+ * t-ratio (the engines); tol the absolute tolerance of each value (NaN or 0: DFL_KAN_TOL; for the moments the relative
+ * tolerance of the quadrature, 1e-10); verified 1 recomputes by the engines' checked computation the values whose error
+ * estimate exceeds the tolerance, otherwise the warning of the call (dfl_det_warning) names them.  errest (may be NULL):
+ * the error estimate of each value (NaN where the engines computed). */
+#define DFL_METHOD_INVERSION 5
+#define DFL_METHOD_ENGINE 6
+#define DFL_METHOD_GRID 7       /* the fixed grid of the general engine (the point-optimal statistic, coef_cdf_gp) */
+typedef struct { int method; double tol; int verified; } dfl_inv_opts;
+void dfl_inv_defaults(dfl_inv_opts *o);
+/* whether the single inversion computes a call of the coefficient statistic, the linear form (a classical case) or the
+ * moments with these arguments (the rule of inv_take; for the wrappers, which give the warnings of the classical engine's
+ * brittle regimes only where it computes) */
+int dfl_inv_takes(const dfl_spec *S, double c, double c0, int engine, int method);
+/* the moments E t^k, k = 1..pmax: by default from one jet per node (c <= DFL_INV_CMAX and pmax <= 31 in the classical
+ * cases; the engines' circles elsewhere and with DFL_METHOD_ENGINE) */
+int dfl_engine_mom(int pmax, const dfl_spec *S, double c, double c0, int engine, double *m, char *err, size_t errlen);
+int dfl_engine_mom_x(int pmax, const dfl_spec *S, double c, double c0, int engine, const dfl_inv_opts *io, double *m, double *errest, char *err, size_t errlen);
+/* the coefficient statistic (U - c0 V)/V: distribution function at y, by default the single inversion (the engines: the
+ * t-ratio at 0 with the null value c0 + y); its p-quantiles to the width tol (1e-9), by default regula falsi on the single
+ * inversion (errest: the estimate of the distribution function at the quantile divided by the density); its density, by
+ * default the single inversion (also with engine classical; the engines: the general engine's density); its moments
+ * E[{(U - c0 V)/V}^j], j = 1..pmax, from jets (the cases DK, DU, DT, SK, SU, ST, c <= DFL_INV_CMAX with method 0; the
+ * engines have none) */
+int dfl_engine_coef(int n, const double *y, const dfl_spec *S, double c, double c0, int engine, double *out, char *err, size_t errlen);
+int dfl_engine_coef_x(int n, const double *y, const dfl_spec *S, double c, double c0, int engine, const dfl_inv_opts *io, double *out, double *errest, char *err, size_t errlen);
+int dfl_engine_coef_icdf(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, double tol, double *q, char *err, size_t errlen);
+int dfl_engine_coef_icdf_x(int n, const double *p, const dfl_spec *S, double c, double c0, int engine, double tol, const dfl_inv_opts *io, double *q, double *errest, char *err, size_t errlen);
+int dfl_engine_coef_pdf(int n, const double *y, const dfl_spec *S, double c, double c0, int engine, const dfl_inv_opts *io, double *out, double *errest, char *err, size_t errlen);
+int dfl_engine_coef_mom(int pmax, const dfl_spec *S, double c, double c0, int engine, const dfl_inv_opts *io, double *m, double *errest, char *err, size_t errlen);
+/* P(U - aV <= b) of case DK (model 1, or 2) or DG (model 4, detrended at cbar; NaN for -13.5); a = NaN: P(V <= b).  By
+ * default the single inversion in case DK for a != 0 and -100 <= c <= 4; dfl_engine_lincdf_x takes a case code (zero start)
+ * or a design (with its start, g0 and gls; cbar unused), the six classical cases through their designs by the single
+ * inversion for a != 0 and -100 <= c <= 2 (fixed and stationary starts included) */
+int dfl_engine_lincdf(int n, const double *b, double a, int model, double c, double cbar, int engine, double *out, char *err, size_t errlen);
+int dfl_engine_lincdf_x(int n, const double *b, double a, const dfl_spec *S, double c, double cbar, int engine, const dfl_inv_opts *io, double *out, double *errest, char *err, size_t errlen);
+/* the power envelope of case DK (model 1, or 2) or DG (model 4) at c[0..n-1]; by default in case DK for c <= -1e-4 the
+ * single inversion (the critical value by regula falsi to 1e-12; errest the sum of the two estimates) */
+int dfl_engine_envelope(int n, const double *c, int model, double alpha, int engine, double *out, char *err, size_t errlen);
+int dfl_engine_envelope_x(int n, const double *c, int model, double alpha, int engine, const dfl_inv_opts *io, double *out, double *errest, char *err, size_t errlen);
+/* ADFmax (kind 2 distribution function, 1 density) */
+int dfl_engine_adfmax(int kind, int n, const double *x, const dfl_spec *S, double c, int engine, double *out, char *err, size_t errlen);
+/* P{U <= g(V)}: type 1 the line, 2 the parabola (both engines), 3 the WAP boundary (the classical engine, case DK) */
+int dfl_engine_region(int type, const double *par, const dfl_spec *S, double c, int engine, double *out, char *err, size_t errlen);
 
 #endif

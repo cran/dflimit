@@ -1,5 +1,6 @@
-/* dflimit_r.c: the R gateway to the C engine (the other files of src/ are copied from c/ of dflimit-matlab by
- * tools/sync-engine.sh and are not edited here).  Plain .Call entry points, registered in R_init_dflimit; the R
+/* dflimit_r.c: the R gateway to the classical engine (the files of src/ other than dflimit_r.c, dflimit_r_det.c and
+ * dflimit_r.h are copied from c/ of dflimit-matlab by tools/sync-engine.sh and are not edited here).  Plain .Call entry
+ * points, registered in R_init_dflimit (also those of the general engine and of the router, in dflimit_r_det.c); the R
  * functions in R/ check and convert the arguments (the case code to the model and the start, the method name to its
  * number), this file checks their types again and calls the engine.
  *
@@ -7,37 +8,12 @@
  * and the outputs allocated before the call, and an error of the engine (a return code with a message in err[])
  * becomes an R error on the main thread after the call has returned.  Scratch space is taken with R_alloc, which R
  * releases also when an error is raised. */
-#include "dflimit.h"
-#include <string.h>
-#include <limits.h>
-#define R_NO_REMAP
-#include <R.h>
-#include <Rinternals.h>
+#include "dflimit_r.h"
 #include <R_ext/Rdynload.h>
 
-#define ERRLEN 512
-
-static double num1(SEXP a, const char *name)
-{
-    if (!Rf_isReal(a) || XLENGTH(a) != 1) Rf_error("%s must be a single number", name);
-    return REAL(a)[0];
-}
-static int int1(SEXP a, const char *name)
-{
-    if (!Rf_isInteger(a) || XLENGTH(a) != 1 || INTEGER(a)[0] == NA_INTEGER) Rf_error("%s must be a single integer", name);
-    return INTEGER(a)[0];
-}
-static int len(SEXP a, const char *name)
-{
-    if (!Rf_isReal(a)) Rf_error("%s must be a double vector", name);
-    if (XLENGTH(a) > INT_MAX / 2) Rf_error("%s is too long", name);
-    return (int) XLENGTH(a);
-}
-/* (no call in the message: the R functions check their arguments and report with call. = FALSE as well) */
-static void engine_error(int rc, const char *err) { if (rc) Rf_errorcall(R_NilValue, "%s", err[0] ? err : "the engine failed"); }
-
 /* .Call("dfl_r_dist", kind, x, model, c, c0, g0, stat, method, verified): list(value, nstatus, the brittle-regime message
- * of the one-evaluation default, "" if none) */
+ * of the one-evaluation default, "" if none, the warning of the points that the line integral refused, dfl_warning, ""
+ * if none) */
 static SEXP dfl_r_dist(SEXP kind, SEXP x, SEXP model, SEXP c, SEXP c0, SEXP g0, SEXP stat, SEXP method, SEXP verified)
 {
     int n = len(x, "x"), ns = 0, k = int1(kind, "kind"), m = int1(model, "model"), st = int1(stat, "stat"), me = int1(method, "method"), ve = int1(verified, "verified");
@@ -47,16 +23,18 @@ static SEXP dfl_r_dist(SEXP kind, SEXP x, SEXP model, SEXP c, SEXP c0, SEXP g0, 
     dfl_double_opts dv; dfl_double_defaults(&dv); dv.verified = ve != 0;
     int rc = dfl_dist(k, n, REAL(x), m, cc, cc0, gg0, st != 0, me, NULL, &dv, REAL(out), &ns, err, sizeof err);
     engine_error(rc, err);
-    const char *bm = ve ? NULL : dfl_brittle(k, m, cc, cc0, gg0, st != 0, me);
-    SEXP res = PROTECT(Rf_allocVector(VECSXP, 3));
+    const char *bm = ve ? NULL : dfl_brittle(k, m, cc, cc0, gg0, st != 0, me), *wm = dfl_warning();
+    SEXP res = PROTECT(Rf_allocVector(VECSXP, 4));
     SET_VECTOR_ELT(res, 0, out);
     SET_VECTOR_ELT(res, 1, Rf_ScalarInteger(ns));
     SET_VECTOR_ELT(res, 2, Rf_mkString(bm ? bm : ""));
+    SET_VECTOR_ELT(res, 3, Rf_mkString(wm ? wm : ""));
     UNPROTECT(2);
     return res;
 }
 
-/* .Call("dfl_r_icdf", p, model, c, c0, g0, stat, method, tol, verified): list(q, F, iter, conv, message) */
+/* .Call("dfl_r_icdf", p, model, c, c0, g0, stat, method, tol, verified): list(q, F, iter, conv, message, the warning of
+ * the points that the line integral refused) */
 static SEXP dfl_r_icdf(SEXP p, SEXP model, SEXP c, SEXP c0, SEXP g0, SEXP stat, SEXP method, SEXP tol, SEXP verified)
 {
     int n = len(p, "p"), m = int1(model, "model"), st = int1(stat, "stat"), me = int1(method, "method"), ve = int1(verified, "verified");
@@ -67,10 +45,11 @@ static SEXP dfl_r_icdf(SEXP p, SEXP model, SEXP c, SEXP c0, SEXP g0, SEXP stat, 
     dfl_double_opts dv; dfl_double_defaults(&dv); dv.verified = ve != 0;
     int rc = dfl_icdf(n, REAL(p), m, cc, cc0, gg0, st != 0, me, tl, NULL, &dv, REAL(q), REAL(F), INTEGER(it), LOGICAL(cv), err, sizeof err);
     engine_error(rc, err);
-    const char *bm = ve ? NULL : dfl_brittle(2, m, cc, cc0, gg0, st != 0, me);
-    SEXP res = PROTECT(Rf_allocVector(VECSXP, 5));
+    const char *bm = ve ? NULL : dfl_brittle(2, m, cc, cc0, gg0, st != 0, me), *wm = dfl_warning();
+    SEXP res = PROTECT(Rf_allocVector(VECSXP, 6));
     SET_VECTOR_ELT(res, 0, q); SET_VECTOR_ELT(res, 1, F); SET_VECTOR_ELT(res, 2, it); SET_VECTOR_ELT(res, 3, cv);
     SET_VECTOR_ELT(res, 4, Rf_mkString(bm ? bm : ""));
+    SET_VECTOR_ELT(res, 5, Rf_mkString(wm ? wm : ""));
     UNPROTECT(5);
     return res;
 }
@@ -124,6 +103,14 @@ static SEXP dfl_r_region(SEXP type, SEXP par, SEXP v0, SEXP brks, SEXP c)
     return res;
 }
 
+/* .Call("dfl_r_autoengine", f, model, stat, g0, gls, c, c0, x): the engine of the router's rule (dfl_autoengine: 1 the
+ * classical engine, 2 the general engine) */
+static SEXP dfl_r_autoengine(SEXP f, SEXP model, SEXP stat, SEXP g0, SEXP gls, SEXP c, SEXP c0, SEXP x)
+{
+    return Rf_ScalarInteger(dfl_autoengine(int1(f, "f"), int1(model, "model"), int1(stat, "stat"), num1(g0, "g0"), num1(gls, "gls"),
+                                           num1(c, "c"), num1(c0, "c0"), num1(x, "x")));
+}
+
 /* .Call("dfl_r_lincdf", b, a, model, c, cbar): P(U - aV <= b) (a = NaN: P(V <= b)) */
 static SEXP dfl_r_lincdf(SEXP b, SEXP a, SEXP model, SEXP c, SEXP cbar)
 {
@@ -163,9 +150,18 @@ static const R_CallMethodDef call_methods[] = {
     {"dfl_r_moments", (DL_FUNC) &dfl_r_moments, 6},
     {"dfl_r_adfmax", (DL_FUNC) &dfl_r_adfmax, 5},
     {"dfl_r_region", (DL_FUNC) &dfl_r_region, 5},
+    {"dfl_r_autoengine", (DL_FUNC) &dfl_r_autoengine, 8},
     {"dfl_r_lincdf", (DL_FUNC) &dfl_r_lincdf, 5},
     {"dfl_r_envelope", (DL_FUNC) &dfl_r_envelope, 3},
     {"dfl_r_threads", (DL_FUNC) &dfl_r_threads, 1},
+    {"dfl_r_design", (DL_FUNC) &dfl_r_design, 6},
+    {"dfl_r_regmat", (DL_FUNC) &dfl_r_regmat, 2},
+    {"dfl_r_jumps", (DL_FUNC) &dfl_r_jumps, 1},
+    {"dfl_r_det", (DL_FUNC) &dfl_r_det, 5},
+    {"dfl_r_route", (DL_FUNC) &dfl_r_route, 5},
+    {"dfl_r_check", (DL_FUNC) &dfl_r_check, 5},
+    {"dfl_r_profile", (DL_FUNC) &dfl_r_profile, 4},
+    {"dfl_r_empty_caches", (DL_FUNC) &dfl_r_empty_caches, 0},
     {NULL, NULL, 0}
 };
 
